@@ -1,0 +1,1 @@
+let a=null;const t="./";async function e(){if(a)return a;const[r,n]=await Promise.all([fetch(t+"fonts/DejaVuSans.ttf"),fetch(t+"fonts/DejaVuSans-Bold.ttf")]);return a={regular:new Uint8Array(await r.arrayBuffer()),bold:new Uint8Array(await n.arrayBuffer())},a}export{e as loadFonts};
