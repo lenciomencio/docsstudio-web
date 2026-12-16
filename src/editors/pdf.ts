@@ -1,7 +1,8 @@
 import { t as tr } from '../i18n';
 import * as pdfjs from 'pdfjs-dist/legacy/build/pdf.mjs';
 import workerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
-import { h, s, debounce, modal, ask, toast, pickFile, confirmBox, readAsDataURL, loadImageScaled } from '../ui';
+import { h, s, debounce, modal, ask, toast, pickFile, confirmBox, choose, readAsDataURL, loadImageScaled } from '../ui';
+import { bridge } from '../android';
 import { topbar } from './common';
 import { exportFile } from '../share';
 import type { EditorApi } from '../main';
@@ -112,6 +113,8 @@ export function mount(root: HTMLElement, state: State, api: EditorApi) {
     vb('📑', tr('bookmarks'), 'outline-btn', () => openOutline()),
     vb('💬', tr('comments'), 'comments-btn', () => openComments()),
     vb('📋', tr('copyText'), 'copy-text-btn', () => openCopyText()),
+    h('button', { class: 'vb-btn vb-text', title: tr('copyPageNow'), 'aria-label': tr('copyPageNow'), 'data-testid': 'copy-page-now', onclick: () => copyCurrentPage() }, '📄 ', tr('copyPageNow')),
+    h('button', { class: 'vb-btn vb-text', title: tr('shareText'), 'aria-label': tr('shareText'), 'data-testid': 'share-text-btn', onclick: () => shareTextDialog() }, '📤 ', tr('shareText')),
   );
   const searchBar = h('div', { class: 'searchbar', style: { display: 'none' }, 'data-testid': 'search-bar' });
   const selBar = h('div', { class: 'sel-bar', 'data-testid': 'sel-bar', style: { display: 'none' } });
@@ -440,6 +443,7 @@ export function mount(root: HTMLElement, state: State, api: EditorApi) {
     selBtn(h('span', { style: { textDecoration: 'line-through', fontWeight: '700' } }, 'S'), tr('strikethrough'), 'mk-strike', () => markup('strike')),
     selBtn('💬', tr('comment'), 'mk-comment', () => markup('highlight', true)),
     selBtn('📋', tr('copy'), 'mk-copy', () => { if (selInfo) copyToClipboard(selInfo.text); }),
+    selBtn('📤', tr('shareText'), 'mk-share', () => { if (selInfo) shareTextOut(selInfo.text); }),
   );
 
   // ---------- annotations ----------
@@ -972,6 +976,10 @@ export function mount(root: HTMLElement, state: State, api: EditorApi) {
     return [out.trim(), ...added].filter(Boolean).join('\n');
   }
   async function copyToClipboard(text: string) {
+    if (!text.trim()) { offerOcr(); return; }
+    // Inside the Android app write straight to the Android clipboard (reliable in the WebView).
+    const br = bridge as any;
+    if (br?.copyText) { try { br.copyText(text); toast(tr('copiedToast')); return; } catch { /* fall through */ } }
     try { await navigator.clipboard.writeText(text); toast(tr('copiedToast')); return; } catch { /* fall back */ }
     const ta = h('textarea', { style: { position: 'fixed', opacity: '0' } }) as HTMLTextAreaElement;
     ta.value = text; document.body.appendChild(ta); ta.select();
@@ -979,6 +987,44 @@ export function mount(root: HTMLElement, state: State, api: EditorApi) {
     ta.remove();
     toast(ok ? tr('copiedToast') : tr('copyManually'));
   }
+  /** Shares plain text: Android share sheet (WhatsApp, Grok, ...) through the app, Web Share, or copy. */
+  async function shareTextOut(text: string) {
+    if (!text.trim()) { offerOcr(); return; }
+    const br = bridge as any;
+    if (br?.shareText) { try { br.shareText(text); return; } catch { /* fall through */ } }
+    if (navigator.share) { try { await navigator.share({ text }); return; } catch (e) { if ((e as Error).name === 'AbortError') return; } }
+    await copyToClipboard(text);
+  }
+  async function allText(): Promise<string> {
+    const parts: string[] = [];
+    for (let i = 0; i < state.pages.length; i++) parts.push(await pageText(i));
+    return parts.join('\n\n');
+  }
+  /** "Kopiraj stranicu": the text of the page on screen, straight to the clipboard. */
+  async function copyCurrentPage() {
+    await copyToClipboard(await pageText(currentPage()));
+  }
+  /** "Podijeli tekst": selected text (if any), this page, or the whole document. */
+  async function shareTextDialog() {
+    const selected = selInfo?.text || cleanText(getSelection()?.toString() ?? '');
+    const opts: { value: 'sel' | 'page' | 'all'; label: string }[] = [];
+    if (selected.trim()) opts.push({ value: 'sel', label: tr('shareSelected') });
+    opts.push({ value: 'page', label: tr('shareThisPage') + ' ' + (currentPage() + 1) }, { value: 'all', label: tr('shareWholeDoc') });
+    const pick = await choose(tr('shareText'), opts);
+    if (!pick) return;
+    await shareTextOut(pick === 'sel' ? selected : pick === 'page' ? await pageText(currentPage()) : await allText());
+  }
+  /** Scanned page without a text layer: explain and offer OCR. */
+  function offerOcr() {
+    const m = modal(tr('copyText'), h('div', { class: 'stack' },
+      h('p', { 'data-testid': 'no-text-ocr' }, tr('offerOcr')),
+      h('div', { class: 'row end' },
+        h('button', { class: 'btn', onclick: () => m.close() }, tr('close')),
+        h('button', { class: 'btn primary', 'data-testid': 'no-text-ocr-btn', onclick: async () => { m.close(); const t = await import('./pdftools-ui'); t.ocrDialog(ctxRef()); } }, tr('ocr')))));
+  }
+  let ctxCache: PdfCtx | null = null;
+  const ctxRef = () => ctxCache!;
+
   async function openCopyText() {
     let cur = currentPage();
     const area = h('textarea', { class: 'input copy-text', readonly: true, dir: 'auto', 'data-testid': 'copy-text-area', rows: 12 }) as HTMLTextAreaElement;
@@ -988,17 +1034,20 @@ export function mount(root: HTMLElement, state: State, api: EditorApi) {
       label.textContent = tr('pageOf', { n: cur + 1, total: state.pages.length });
       area.value = await pageText(cur);
       empty.style.display = area.value ? 'none' : '';
+      (m.panel.querySelector('[data-testid=ocr-offer-row]') as HTMLElement).style.display = area.value ? 'none' : '';
     };
-    const allText = async () => { const parts: string[] = []; for (let i = 0; i < state.pages.length; i++) parts.push(await pageText(i)); return parts.join('\n\n'); };
-    modal(tr('copyText'), h('div', { class: 'stack' },
+    const m = modal(tr('copyText'), h('div', { class: 'stack' },
       h('p', { class: 'muted', style: { margin: '0' } }, tr('selectTextHint')),
       h('div', { class: 'row' },
         h('button', { class: 'btn', 'data-testid': 'copy-prev', onclick: () => { cur = Math.max(0, cur - 1); show(); } }, '‹'),
         label,
         h('button', { class: 'btn', 'data-testid': 'copy-next', onclick: () => { cur = Math.min(state.pages.length - 1, cur + 1); show(); } }, '›')),
       area, empty,
+      h('div', { class: 'row end', 'data-testid': 'ocr-offer-row', style: { display: 'none' } },
+        h('button', { class: 'btn', 'data-testid': 'ocr-offer-btn', onclick: async () => { m.close(); const t = await import('./pdftools-ui'); t.ocrDialog(ctxRef()); } }, '🔠 ' + tr('ocr'))),
       h('div', { class: 'row end' },
         h('button', { class: 'btn', 'data-testid': 'copy-select', onclick: () => { area.focus(); area.select(); area.setSelectionRange(0, area.value.length); } }, tr('selectAll')),
+        h('button', { class: 'btn', 'data-testid': 'share-page', onclick: () => shareTextOut(area.value) }, '📤 ' + tr('shareText')),
         h('button', { class: 'btn', 'data-testid': 'copy-page', onclick: () => copyToClipboard(area.value) }, tr('copyPage')),
         h('button', { class: 'btn primary', 'data-testid': 'copy-all', onclick: async () => copyToClipboard(await allText()) }, tr('copyAll')))), { wide: true });
     await show();
@@ -1033,7 +1082,7 @@ export function mount(root: HTMLElement, state: State, api: EditorApi) {
     await page.render({ canvas: c, canvasContext: x, viewport: vp, annotationMode: pdfjs.AnnotationMode.ENABLE_FORMS } as any).promise;
     return c;
   }
-  const ctx: PdfCtx = {
+  const ctx: PdfCtx = ctxCache = {
     state, name: () => api.meta.name, docs: () => docs, currentPage, snap, save: () => save(),
     reload: async () => { await loadDocs(); await refreshFields(); await layout(); updateRedactBanner(); },
     relayout: () => layout(), bakeAll, replaceDoc, addSrc, gcSrcs, pageDims, renderToCanvas,

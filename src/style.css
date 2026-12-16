@@ -260,3 +260,6 @@ textarea.copy-text { width: 100%; min-height: 220px; font: inherit; -webkit-user
 
 
 .pdf-editor-banner-fix, .viewbar ~ .banner { top: calc(var(--top) + 108px); }
+
+.vb-btn.vb-text { font-size: 13px; font-weight: 600; padding: 0 10px; background: var(--accent-soft); margin-inline-start: 2px; }
+html.android .pdf-page .textLayer, html.android .pdf-page .textLayer :is(span, br) { -webkit-user-select: text; user-select: text; -webkit-touch-callout: default; }

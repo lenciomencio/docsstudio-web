@@ -384,7 +384,7 @@ async function printPdf(ctx: PdfCtx) {
 // ---------- OCR (tesseract.js; language data is downloaded once and cached by the browser) ----------
 export const OCR_LANGS: [string, string][] = [['eng', 'English'], ['deu', 'Deutsch'], ['srp_latn', 'Srpski (latinica)'], ['srp', 'Српски (ћирилица)'], ['hrv', 'Hrvatski'], ['bos', 'Bosanski'], ['fra', 'Français'], ['spa', 'Español'], ['ita', 'Italiano'], ['ara', 'العربية']];
 const UI_TO_OCR: Record<string, string> = { sr: 'srp_latn', 'sr-Cyrl': 'srp', bs: 'bos', hr: 'hrv', en: 'eng', de: 'deu', fr: 'fra', es: 'spa', it: 'ita', ar: 'ara' };
-function ocrDialog(ctx: PdfCtx) {
+export function ocrDialog(ctx: PdfCtx) {
   const def = new Set(['eng', UI_TO_OCR[getLang()] ?? 'eng']);
   const boxes = OCR_LANGS.map(([id, label]) => ({ id, ...check(label, def.has(id), 'ocr-lang-' + id) }));
   const scope = select([['notext', tr('pagesWithoutText')], ['all', tr('allPages')], ['cur', tr('currentPage')]], 'notext', 'ocr-scope');
