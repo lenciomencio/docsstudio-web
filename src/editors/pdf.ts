@@ -37,11 +37,12 @@ export function mount(root: HTMLElement, state: State, api: EditorApi) {
   const banner = h('div', { class: 'banner', style: { display: 'none' } });
   const bottom = h('div', { class: 'bottombar' });
   const formBtn = h('button', { class: 'icon-btn', title: tr('form'), 'aria-label': tr('fillForm'), 'data-testid': 'form-btn', style: { display: 'none' }, onclick: () => openForm() }, '📝');
+  const copyBtn = h('button', { class: 'icon-btn', title: tr('copyText'), 'aria-label': tr('copyText'), 'data-testid': 'copy-text-btn', onclick: () => openCopyText() }, '📋');
   const pagesBtn = h('button', { class: 'icon-btn', title: tr('pages'), 'aria-label': tr('pages'), 'data-testid': 'pages-btn', onclick: () => openPages() }, '🗂');
   const exportBtn = h('button', { class: 'btn primary', 'data-testid': 'export', style: { minHeight: '38px', padding: '0 12px' }, onclick: () => doExport() }, tr('saveExport'));
-  root.append(topbar(api, [formBtn, pagesBtn, exportBtn]), banner, scroll, bottom);
+  root.append(topbar(api, [formBtn, copyBtn, pagesBtn, exportBtn]), banner, scroll, bottom);
 
-  interface PageView { ref: PRef; el: HTMLElement; canvas: HTMLCanvasElement; svg: SVGSVGElement; dw: number; dh: number; rendered: number; task?: pdfjs.RenderTask }
+  interface PageView { ref: PRef; el: HTMLElement; canvas: HTMLCanvasElement; svg: SVGSVGElement; text: HTMLElement; dw: number; dh: number; rendered: number; textRendered: number; task?: pdfjs.RenderTask; textTask?: pdfjs.TextLayer }
   let views: PageView[] = [];
   const io = new IntersectionObserver(entries => { for (const en of entries) if (en.isIntersecting) { const v = views.find(x => x.el === en.target); if (v) renderPage(v); } }, { root: scroll, rootMargin: '800px 0px' });
 
@@ -64,8 +65,10 @@ export function mount(root: HTMLElement, state: State, api: EditorApi) {
       const el = h('div', { class: 'pdf-page', 'data-page': i, style: { width: width + 'px', height: (width * dh / dw) + 'px' } });
       const canvas = h('canvas');
       const svg = s('svg', { class: 'overlay', viewBox: '0 0 ' + dw + ' ' + dh, preserveAspectRatio: 'none' });
-      el.append(canvas, svg, h('span', { class: 'pnum' }, (i + 1) + ' / ' + state.pages.length));
-      const v: PageView = { ref, el, canvas, svg, dw, dh, rendered: 0 };
+      // transparent, selectable text over the rendered page (pdf.js text layer)
+      const text = h('div', { class: 'textLayer', 'data-testid': 'text-layer' });
+      el.append(canvas, text, svg, h('span', { class: 'pnum' }, (i + 1) + ' / ' + state.pages.length));
+      const v: PageView = { ref, el, canvas, svg, text, dw, dh, rendered: 0, textRendered: 0 };
       views.push(v); els.push(el);
       bindOverlay(v);
       drawAnnots(v);
@@ -88,7 +91,50 @@ export function mount(root: HTMLElement, state: State, api: EditorApi) {
     v.task?.cancel();
     v.task = page.render({ canvas: v.canvas, canvasContext: v.canvas.getContext('2d')!, viewport: vp, annotationMode: pdfjs.AnnotationMode.ENABLE } as any);
     try { await v.task.promise; } catch { /* cancelled */ }
+    renderText(v).catch(e => console.error(e));
   }
+
+  /**
+   * Some PDF generators (including DocsStudio's own Arabic export) put control characters such as U+0005
+   * into the text; they are invisible but would be copied along with the text, so drop them.
+   */
+  function cleanTextLayer(container: HTMLElement) {
+    const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
+    const nodes: Text[] = [];
+    while (walker.nextNode()) nodes.push(walker.currentNode as Text);
+    for (const n of nodes) { const c = cleanText(n.data); if (c !== n.data) n.data = c; }
+  }
+  const cleanText = (t: string) => t.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '');
+
+  /** Builds the selectable text layer for a page at its current CSS size. */
+  async function renderText(v: PageView) {
+    const cssW = v.el.clientWidth;
+    if (!cssW || v.textRendered === cssW || disposed) return;
+    v.textRendered = cssW;
+    const page = await docs[v.ref.src].getPage(v.ref.index + 1);
+    const vp = page.getViewport({ scale: cssW / v.dw, rotation: (page.rotate + v.ref.rot) % 360 });
+    v.textTask?.cancel();
+    v.text.replaceChildren();
+    v.text.style.setProperty('--total-scale-factor', String(vp.scale));
+    v.text.style.setProperty('--scale-round-x', '1px');
+    v.text.style.setProperty('--scale-round-y', '1px');
+    const layer = new pdfjs.TextLayer({ textContentSource: page.streamTextContent({ includeMarkedContent: true }), container: v.text, viewport: vp });
+    v.textTask = layer;
+    pdfjs.setLayerDimensions(v.text as HTMLDivElement, vp);
+    try { await layer.render(); } catch { /* cancelled */ }
+    if (v.textTask !== layer) return;
+    cleanTextLayer(v.text);
+    // pdf.js uses this marker so a selection that is dragged past the end of the text keeps going
+    const end = h('div', { class: 'endOfContent' });
+    v.text.appendChild(end);
+    if (!v.text.dataset.bound) {
+      v.text.dataset.bound = '1';
+      v.text.addEventListener('pointerdown', () => v.text.classList.add('selecting'));
+    }
+  }
+  const endSelecting = () => { for (const v of views) { v.text.classList.remove('selecting'); const e = v.text.querySelector<HTMLElement>('.endOfContent'); if (e) { e.style.width = ''; e.style.height = ''; } } };
+  document.addEventListener('pointerup', endSelecting);
+  document.addEventListener('pointercancel', endSelecting);
 
   // ---------- annotations ----------
   function drawAnnots(v: PageView) {
@@ -373,6 +419,54 @@ export function mount(root: HTMLElement, state: State, api: EditorApi) {
     redraw();
   }
 
+  /** Text of one page in reading order, including text boxes added in the editor. */
+  async function pageText(i: number): Promise<string> {
+    const ref = state.pages[i];
+    const page = await docs[ref.src].getPage(ref.index + 1);
+    const tc = await page.getTextContent();
+    let out = '';
+    for (const it of tc.items as any[]) {
+      if (typeof it.str !== 'string') continue;
+      out += cleanText(it.str);
+      if (it.hasEOL) out += '\n';
+    }
+    const added = (state.annots[ref.key] ?? []).filter(a => a.kind === 'text').map(a => (a as any).text as string);
+    return [out.trim(), ...added].filter(Boolean).join('\n');
+  }
+  async function copyToClipboard(text: string) {
+    try { await navigator.clipboard.writeText(text); toast(tr('copiedToast')); return; } catch { /* fall back */ }
+    const ta = h('textarea', { style: { position: 'fixed', opacity: '0' } }) as HTMLTextAreaElement;
+    ta.value = text; document.body.appendChild(ta); ta.select();
+    let ok = false; try { ok = document.execCommand('copy'); } catch { /* ignore */ }
+    ta.remove();
+    toast(ok ? tr('copiedToast') : tr('copyManually'));
+  }
+  async function openCopyText() {
+    const visible = (() => { const r = scroll.getBoundingClientRect(); return views.findIndex(v => v.el.getBoundingClientRect().bottom > r.top + 40); })();
+    let cur = Math.max(0, visible);
+    const area = h('textarea', { class: 'input copy-text', readonly: true, dir: 'auto', 'data-testid': 'copy-text-area', rows: 12 }) as HTMLTextAreaElement;
+    const label = h('span', { class: 'muted', 'data-testid': 'copy-page-label' });
+    const empty = h('p', { class: 'muted', 'data-testid': 'copy-no-text', style: { display: 'none' } }, tr('noTextInPdf'));
+    const show = async () => {
+      label.textContent = tr('pageOf', { n: cur + 1, total: state.pages.length });
+      area.value = await pageText(cur);
+      empty.style.display = area.value ? 'none' : '';
+    };
+    const allText = async () => { const parts: string[] = []; for (let i = 0; i < state.pages.length; i++) parts.push(await pageText(i)); return parts.join('\n\n'); };
+    const m = modal(tr('copyText'), h('div', { class: 'stack' },
+      h('p', { class: 'muted', style: { margin: '0' } }, tr('selectTextHint')),
+      h('div', { class: 'row' },
+        h('button', { class: 'btn', 'data-testid': 'copy-prev', onclick: () => { cur = Math.max(0, cur - 1); show(); } }, '‹'),
+        label,
+        h('button', { class: 'btn', 'data-testid': 'copy-next', onclick: () => { cur = Math.min(state.pages.length - 1, cur + 1); show(); } }, '›')),
+      area, empty,
+      h('div', { class: 'row end' },
+        h('button', { class: 'btn', 'data-testid': 'copy-select', onclick: () => { area.focus(); area.select(); area.setSelectionRange(0, area.value.length); } }, tr('selectAll')),
+        h('button', { class: 'btn', 'data-testid': 'copy-page', onclick: () => copyToClipboard(area.value) }, tr('copyPage')),
+        h('button', { class: 'btn primary', 'data-testid': 'copy-all', onclick: async () => copyToClipboard(await allText()) }, tr('copyAll')))), { wide: true });
+    await show();
+  }
+
   async function doExport() {
     save.flush();
     exportFile(api.meta.name, 'pdf', async () => {
@@ -396,5 +490,5 @@ export function mount(root: HTMLElement, state: State, api: EditorApi) {
       scroll.replaceChildren(h('p', { class: 'error', style: { padding: '20px' } }, tr('pdfCannotShow', { msg: (e as Error).message })));
     }
   })();
-  return () => { disposed = true; save.flush(); io.disconnect(); window.removeEventListener('resize', onResize); tasks.forEach(t => t.destroy()); };
+  return () => { disposed = true; document.removeEventListener('pointerup', endSelecting); document.removeEventListener('pointercancel', endSelecting); views.forEach(v => v.textTask?.cancel()); save.flush(); io.disconnect(); window.removeEventListener('resize', onResize); tasks.forEach(t => t.destroy()); };
 }

@@ -203,6 +203,15 @@ const sr = {
   hasForm: 'Ovaj PDF ima formular. Dodirni 📝 da ga popuniš.',
   pdfCannotShow: 'PDF se ne može prikazati: {msg}',
   saveDownloads: '⬇️ Sačuvaj u Preuzimanja',
+  copyText: 'Kopiraj tekst',
+  copiedToast: 'Tekst je kopiran',
+  copyManually: 'Kopiranje nije uspjelo. Označi tekst i kopiraj ga ručno.',
+  noTextInPdf: 'Na ovoj strani nema teksta koji se može kopirati (možda je skenirana slika).',
+  selectTextHint: 'Tekst možeš označiti i direktno na strani: prevuci mišem ili dugo pritisni, pa izaberi Kopiraj.',
+  pageOf: 'Strana {n} / {total}',
+  selectAll: 'Označi sve',
+  copyPage: 'Kopiraj stranu',
+  copyAll: 'Kopiraj sve',
 } as const;
 
 export type Key = keyof typeof sr;
@@ -396,6 +405,15 @@ const en: Record<Key, string> = {
   hasForm: 'This PDF has a form. Tap 📝 to fill it in.',
   pdfCannotShow: 'The PDF cannot be displayed: {msg}',
   saveDownloads: '⬇️ Save to Downloads',
+  copyText: 'Copy text',
+  copiedToast: 'Text copied',
+  copyManually: 'Could not copy. Select the text and copy it manually.',
+  noTextInPdf: 'This page has no text that can be copied (it may be a scanned image).',
+  selectTextHint: 'You can also select text directly on the page: drag with the mouse, or long-press and choose Copy.',
+  pageOf: 'Page {n} / {total}',
+  selectAll: 'Select all',
+  copyPage: 'Copy page',
+  copyAll: 'Copy all',
 };
 
 const de: Record<Key, string> = {
@@ -587,6 +605,15 @@ const de: Record<Key, string> = {
   hasForm: 'Dieses PDF enthält ein Formular. Tippe auf 📝, um es auszufüllen.',
   pdfCannotShow: 'Das PDF kann nicht angezeigt werden: {msg}',
   saveDownloads: '⬇️ In Downloads speichern',
+  copyText: 'Text kopieren',
+  copiedToast: 'Text kopiert',
+  copyManually: 'Kopieren fehlgeschlagen. Markieren Sie den Text und kopieren Sie ihn manuell.',
+  noTextInPdf: 'Diese Seite enthält keinen kopierbaren Text (vielleicht ein gescanntes Bild).',
+  selectTextHint: 'Sie können Text auch direkt auf der Seite markieren: mit der Maus ziehen oder lange drücken und Kopieren wählen.',
+  pageOf: 'Seite {n} / {total}',
+  selectAll: 'Alles auswählen',
+  copyPage: 'Seite kopieren',
+  copyAll: 'Alles kopieren',
 };
 
 const ar: Record<Key, string> = {
@@ -778,6 +805,15 @@ const ar: Record<Key, string> = {
   hasForm: 'يحتوي ملف PDF هذا على نموذج. المس 📝 لتعبئته.',
   pdfCannotShow: 'تعذّر عرض ملف PDF: {msg}',
   saveDownloads: '⬇️ حفظ في التنزيلات',
+  copyText: 'نسخ النص',
+  copiedToast: 'تم نسخ النص',
+  copyManually: 'تعذّر النسخ. حدّد النص وانسخه يدويًا.',
+  noTextInPdf: 'لا تحتوي هذه الصفحة على نص يمكن نسخه (قد تكون صورة ممسوحة ضوئيًا).',
+  selectTextHint: 'يمكنك أيضًا تحديد النص مباشرة على الصفحة: اسحب بالفأرة، أو اضغط مطولًا ثم اختر نسخ.',
+  pageOf: 'الصفحة {n} / {total}',
+  selectAll: 'تحديد الكل',
+  copyPage: 'نسخ الصفحة',
+  copyAll: 'نسخ الكل',
 };
 
 
@@ -970,6 +1006,15 @@ const hr: Record<Key, string> = {
   hasForm: 'Ovaj PDF sadrži obrazac. Dodirni 📝 da ga ispuniš.',
   pdfCannotShow: 'PDF nije moguće prikazati: {msg}',
   saveDownloads: '⬇️ Spremi u Preuzimanja',
+  copyText: 'Kopiraj tekst',
+  copiedToast: 'Tekst je kopiran',
+  copyManually: 'Kopiranje nije uspjelo. Odaberite tekst i kopirajte ga ručno.',
+  noTextInPdf: 'Ova stranica nema tekst koji se može kopirati (možda je skenirana slika).',
+  selectTextHint: 'Tekst možete odabrati i izravno na stranici: povucite mišem ili dugo pritisnite pa odaberite Kopiraj.',
+  pageOf: 'Stranica {n} / {total}',
+  selectAll: 'Odaberi sve',
+  copyPage: 'Kopiraj stranicu',
+  copyAll: 'Kopiraj sve',
 };
 
 const bs: Record<Key, string> = {
@@ -1161,6 +1206,15 @@ const bs: Record<Key, string> = {
   hasForm: 'Ovaj PDF ima obrazac. Dodirni 📝 da ga popuniš.',
   pdfCannotShow: 'PDF se ne može prikazati: {msg}',
   saveDownloads: '⬇️ Sačuvaj u Preuzimanja',
+  copyText: 'Kopiraj tekst',
+  copiedToast: 'Tekst je kopiran',
+  copyManually: 'Kopiranje nije uspjelo. Označite tekst i kopirajte ga ručno.',
+  noTextInPdf: 'Ova stranica nema tekst koji se može kopirati (možda je skenirana slika).',
+  selectTextHint: 'Tekst možete označiti i direktno na stranici: prevucite mišem ili dugo pritisnite, pa izaberite Kopiraj.',
+  pageOf: 'Stranica {n} / {total}',
+  selectAll: 'Označi sve',
+  copyPage: 'Kopiraj stranicu',
+  copyAll: 'Kopiraj sve',
 };
 
 const fr: Record<Key, string> = {
@@ -1352,6 +1406,15 @@ const fr: Record<Key, string> = {
   hasForm: 'Ce PDF contient un formulaire. Touchez 📝 pour le remplir.',
   pdfCannotShow: 'Impossible d’afficher le PDF : {msg}',
   saveDownloads: '⬇️ Enregistrer dans Téléchargements',
+  copyText: 'Copier le texte',
+  copiedToast: 'Texte copié',
+  copyManually: 'La copie a échoué. Sélectionnez le texte et copiez-le manuellement.',
+  noTextInPdf: 'Cette page ne contient pas de texte à copier (il s’agit peut-être d’une image numérisée).',
+  selectTextHint: 'Vous pouvez aussi sélectionner le texte directement sur la page : faites glisser la souris, ou appuyez longuement puis choisissez Copier.',
+  pageOf: 'Page {n} / {total}',
+  selectAll: 'Tout sélectionner',
+  copyPage: 'Copier la page',
+  copyAll: 'Tout copier',
 };
 
 const es: Record<Key, string> = {
@@ -1543,6 +1606,15 @@ const es: Record<Key, string> = {
   hasForm: 'Este PDF tiene un formulario. Toca 📝 para rellenarlo.',
   pdfCannotShow: 'No se puede mostrar el PDF: {msg}',
   saveDownloads: '⬇️ Guardar en Descargas',
+  copyText: 'Copiar texto',
+  copiedToast: 'Texto copiado',
+  copyManually: 'No se pudo copiar. Selecciona el texto y cópialo manualmente.',
+  noTextInPdf: 'Esta página no tiene texto que se pueda copiar (puede que sea una imagen escaneada).',
+  selectTextHint: 'También puedes seleccionar texto directamente en la página: arrastra con el ratón, o mantén pulsado y elige Copiar.',
+  pageOf: 'Página {n} / {total}',
+  selectAll: 'Seleccionar todo',
+  copyPage: 'Copiar página',
+  copyAll: 'Copiar todo',
 };
 
 const it: Record<Key, string> = {
@@ -1734,6 +1806,15 @@ const it: Record<Key, string> = {
   hasForm: 'Questo PDF contiene un modulo. Tocca 📝 per compilarlo.',
   pdfCannotShow: 'Impossibile visualizzare il PDF: {msg}',
   saveDownloads: '⬇️ Salva in Download',
+  copyText: 'Copia testo',
+  copiedToast: 'Testo copiato',
+  copyManually: 'Impossibile copiare. Seleziona il testo e copialo manualmente.',
+  noTextInPdf: 'Questa pagina non contiene testo copiabile (potrebbe essere un’immagine scansionata).',
+  selectTextHint: 'Puoi selezionare il testo anche direttamente sulla pagina: trascina con il mouse oppure tieni premuto e scegli Copia.',
+  pageOf: 'Pagina {n} / {total}',
+  selectAll: 'Seleziona tutto',
+  copyPage: 'Copia pagina',
+  copyAll: 'Copia tutto',
 };
 
 // Serbian Cyrillic: generated from the ijekavian Latin text by /workspace/translit_sr.py
@@ -1926,6 +2007,15 @@ const srCyrl: Record<Key, string> = {
   hasForm: 'Овај PDF има формулар. Додирни 📝 да га попуниш.',
   pdfCannotShow: 'PDF се не може приказати: {msg}',
   saveDownloads: '⬇️ Сачувај у Преузимања',
+  copyText: 'Копирај текст',
+  copiedToast: 'Текст је копиран',
+  copyManually: 'Копирање није успјело. Означи текст и копирај га ручно.',
+  noTextInPdf: 'На овој страни нема текста који се може копирати (можда је скенирана слика).',
+  selectTextHint: 'Текст можеш означити и директно на страни: превуци мишем или дуго притисни, па изабери Копирај.',
+  pageOf: 'Страна {n} / {total}',
+  selectAll: 'Означи све',
+  copyPage: 'Копирај страну',
+  copyAll: 'Копирај све',
 };
 
 export const DICTS: Record<Lang, Record<Key, string>> = { sr, 'sr-Cyrl': srCyrl, bs, hr, en, de, fr, es, it, ar };
