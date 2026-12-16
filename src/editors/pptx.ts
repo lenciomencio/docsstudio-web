@@ -1,3 +1,4 @@
+import { t, getLang } from '../i18n';
 import { h, debounce, choose, confirmBox, pickFile, readAsDataURL, loadImageScaled, toast } from '../ui';
 import { topbar, tb } from './common';
 import { exportFile } from '../share';
@@ -8,7 +9,7 @@ export function renderSlide(slide: PSlide, pres: Pres, widthPx: number, opts: { 
   const k = widthPx / pres.w; // px per inch
   const el = h('div', { class: 'slide' + (opts.edit ? ' edit' : ''), style: { width: widthPx + 'px', height: (pres.h * k) + 'px', background: slide.bg || '#fff' } });
   for (const e of slide.elements) {
-    const box = h('div', { class: 'el ' + e.type + (opts.selected === e.id ? ' selected' : ''), 'data-id': e.id, style: { left: e.x * k + 'px', top: e.y * k + 'px', width: e.w * k + 'px', height: e.h * k + 'px' } });
+    const box = h('div', { dir: 'auto', class: 'el ' + e.type + (opts.selected === e.id ? ' selected' : ''), 'data-id': e.id, style: { left: e.x * k + 'px', top: e.y * k + 'px', width: e.w * k + 'px', height: e.h * k + 'px' } });
     if (e.type === 'text') {
       Object.assign(box.style, { fontSize: ((e.fontSize ?? 18) * k / 72) + 'px', fontWeight: e.bold ? '700' : '400', fontStyle: e.italic ? 'italic' : 'normal', color: e.color ?? '#000', textAlign: e.align ?? 'left' });
       box.textContent = e.text ?? '';
@@ -69,14 +70,14 @@ export function mount(root: HTMLElement, pres: Pres, api: EditorApi) {
       };
       window.addEventListener('pointermove', move); window.addEventListener('pointerup', up); window.addEventListener('pointercancel', up);
     });
-    if (selected) { const node = st.querySelector('[data-id="' + selected + '"]'); node?.appendChild(h('div', { class: 'rs', 'aria-label': 'Promijeni veličinu' })); }
-    main.replaceChildren(st, h('div', { class: 'status' }, 'Slajd ' + (cur + 1) + ' / ' + pres.slides.length + (selected ? ' · povuci za pomjeranje, dodirni tekst za uređivanje' : ' · dodirni element da ga izabereš')));
+    if (selected) { const node = st.querySelector('[data-id="' + selected + '"]'); node?.appendChild(h('div', { class: 'rs', 'aria-label': t('resize') })); }
+    main.replaceChildren(st, h('div', { class: 'status' }, t('slideOf', { n: cur + 1, total: pres.slides.length }) + (selected ? t('pptHintSelected') : t('pptHintNone'))));
   }
 
   function startText(node: HTMLElement, e: PElement) {
     editingText = true;
     node.textContent = '';
-    const ed = h('div', { contenteditable: 'true', style: { width: '100%', height: '100%', whiteSpace: 'pre-wrap' }, 'data-testid': 'text-edit' });
+    const ed = h('div', { contenteditable: 'true', style: { width: '100%', height: '100%', whiteSpace: 'pre-wrap' }, dir: 'auto', 'data-testid': 'text-edit' });
     ed.innerText = e.text ?? '';
     node.appendChild(ed);
     node.style.overflow = 'visible';
@@ -93,37 +94,37 @@ export function mount(root: HTMLElement, pres: Pres, api: EditorApi) {
     const items: HTMLElement[] = [];
     if (!e) {
       items.push(
-        tb('↶', 'Poništi', undo),
-        tb('＋ Tekst', 'Dodaj tekst', () => { snap(); const ne: PElement = { id: uid(), type: 'text', x: 1, y: 1.5, w: pres.w - 2, h: 1, text: 'Novi tekst', fontSize: 24, color: '#1f2937', align: 'left' }; slide().elements.push(ne); selected = ne.id; refresh(); }, { 'data-testid': 'add-text' }),
-        tb('🖼 Slika', 'Dodaj sliku', addImage, { 'data-testid': 'add-image' }),
-        colorBtn('Pozadina', slide().bg, v => { snap(); slide().bg = v; refresh(); }),
+        tb('↶', t('undo'), undo),
+        tb(t('addTextBtn'), t('addText'), () => { snap(); const ne: PElement = { id: uid(), type: 'text', x: 1, y: 1.5, w: pres.w - 2, h: 1, text: t('newText'), fontSize: 24, color: '#1f2937', align: getLang() === 'ar' ? 'right' : 'left' }; slide().elements.push(ne); selected = ne.id; refresh(); }, { 'data-testid': 'add-text' }),
+        tb(t('addImageBtn'), t('addImage'), addImage, { 'data-testid': 'add-image' }),
+        colorBtn(t('background'), slide().bg, v => { snap(); slide().bg = v; refresh(); }),
         h('span', { class: 'sep' }),
-        tb('＋ Slajd', 'Novi slajd', addSlide, { 'data-testid': 'add-slide' }),
-        tb('⧉', 'Dupliciraj slajd', () => { snap(); const c: PSlide = JSON.parse(JSON.stringify(slide())); c.id = uid(); c.elements.forEach(x => x.id = uid()); pres.slides.splice(cur + 1, 0, c); cur++; refresh(); }),
-        tb('◀', 'Pomjeri slajd lijevo', () => moveSlide(-1)), tb('▶', 'Pomjeri slajd desno', () => moveSlide(1)),
-        tb('🗑', 'Obriši slajd', async () => {
-          if (pres.slides.length === 1) { toast('Prezentacija mora imati bar jedan slajd'); return; }
-          if (await confirmBox('Obriši slajd', 'Obrisati slajd ' + (cur + 1) + '?')) { snap(); pres.slides.splice(cur, 1); cur = Math.min(cur, pres.slides.length - 1); selected = null; refresh(); }
+        tb(t('addSlideBtn'), t('newSlide'), addSlide, { 'data-testid': 'add-slide' }),
+        tb('⧉', t('duplicateSlide'), () => { snap(); const c: PSlide = JSON.parse(JSON.stringify(slide())); c.id = uid(); c.elements.forEach(x => x.id = uid()); pres.slides.splice(cur + 1, 0, c); cur++; refresh(); }),
+        tb('◀', t('moveSlideLeft'), () => moveSlide(-1)), tb('▶', t('moveSlideRight'), () => moveSlide(1)),
+        tb('🗑', t('deleteSlide'), async () => {
+          if (pres.slides.length === 1) { toast(t('needOneSlide')); return; }
+          if (await confirmBox(t('deleteSlide'), t('deleteSlideText', { n: cur + 1 }))) { snap(); pres.slides.splice(cur, 1); cur = Math.min(cur, pres.slides.length - 1); selected = null; refresh(); }
         }, { 'data-testid': 'del-slide' }),
       );
     } else {
-      items.push(tb('✓ Gotovo', 'Završi', () => { selected = null; finishText(); refresh(); }));
+      items.push(tb(t('done'), t('finish'), () => { selected = null; finishText(); refresh(); }));
       if (e.type === 'text') {
         items.push(
-          tb('A−', 'Manji font', () => { snap(); e.fontSize = Math.max(8, (e.fontSize ?? 18) - 2); refresh(); }),
+          tb('A−', t('smallerFont'), () => { snap(); e.fontSize = Math.max(8, (e.fontSize ?? 18) - 2); refresh(); }),
           h('span', { class: 'tb', style: { display: 'grid', placeItems: 'center', minWidth: '34px' } }, String(e.fontSize ?? 18)),
-          tb('A+', 'Veći font', () => { snap(); e.fontSize = Math.min(120, (e.fontSize ?? 18) + 2); refresh(); }),
-          tb('B', 'Podebljano', () => { snap(); e.bold = !e.bold; refresh(); }, { class: 'tb' + (e.bold ? ' on' : ''), style: { fontWeight: '800' } }),
-          tb('I', 'Kurziv', () => { snap(); e.italic = !e.italic; refresh(); }, { class: 'tb' + (e.italic ? ' on' : ''), style: { fontStyle: 'italic' } }),
-          tb(e.align === 'center' ? '↔︎' : e.align === 'right' ? '➡︎' : '⬅︎', 'Poravnanje', () => { snap(); e.align = e.align === 'left' || !e.align ? 'center' : e.align === 'center' ? 'right' : 'left'; refresh(); }),
-          colorBtn('Boja', e.color ?? '#000000', v => { snap(); e.color = v; refresh(); }),
-          tb('✎ Tekst', 'Uredi tekst', () => { const node = main.querySelector('[data-id="' + e.id + '"]') as HTMLElement; if (node) startText(node, e); }),
+          tb('A+', t('largerFont'), () => { snap(); e.fontSize = Math.min(120, (e.fontSize ?? 18) + 2); refresh(); }),
+          tb('B', t('bold'), () => { snap(); e.bold = !e.bold; refresh(); }, { class: 'tb' + (e.bold ? ' on' : ''), style: { fontWeight: '800' } }),
+          tb('I', t('italic'), () => { snap(); e.italic = !e.italic; refresh(); }, { class: 'tb' + (e.italic ? ' on' : ''), style: { fontStyle: 'italic' } }),
+          tb(e.align === 'center' ? '↔︎' : e.align === 'right' ? '➡︎' : '⬅︎', t('alignment'), () => { snap(); e.align = e.align === 'left' || !e.align ? 'center' : e.align === 'center' ? 'right' : 'left'; refresh(); }),
+          colorBtn(t('color'), e.color ?? '#000000', v => { snap(); e.color = v; refresh(); }),
+          tb(t('editTextBtn'), t('editText'), () => { const node = main.querySelector('[data-id="' + e.id + '"]') as HTMLElement; if (node) startText(node, e); }),
         );
       }
       items.push(
-        tb('⤒', 'Naprijed', () => { snap(); const a = slide().elements; a.push(a.splice(a.indexOf(e), 1)[0]); refresh(); }),
-        tb('⤓', 'Nazad', () => { snap(); const a = slide().elements; a.unshift(a.splice(a.indexOf(e), 1)[0]); refresh(); }),
-        tb('🗑', 'Obriši element', () => { snap(); slide().elements = slide().elements.filter(x => x !== e); selected = null; refresh(); }, { 'data-testid': 'del-el' }),
+        tb('⤒', t('bringFront'), () => { snap(); const a = slide().elements; a.push(a.splice(a.indexOf(e), 1)[0]); refresh(); }),
+        tb('⤓', t('sendBack'), () => { snap(); const a = slide().elements; a.unshift(a.splice(a.indexOf(e), 1)[0]); refresh(); }),
+        tb('🗑', t('deleteElement'), () => { snap(); slide().elements = slide().elements.filter(x => x !== e); selected = null; refresh(); }, { 'data-testid': 'del-el' }),
       );
     }
     elBar.replaceChildren(...items);
@@ -136,18 +137,18 @@ export function mount(root: HTMLElement, pres: Pres, api: EditorApi) {
 
   function drawThumbs() {
     const tw = 112;
-    thumbs.replaceChildren(...pres.slides.map((s, i) => h('button', { class: 'thumb' + (i === cur ? ' on' : ''), 'aria-label': 'Slajd ' + (i + 1), onclick: () => { finishText(); cur = i; selected = null; refresh(); } },
+    thumbs.replaceChildren(...pres.slides.map((s, i) => h('button', { class: 'thumb' + (i === cur ? ' on' : ''), 'aria-label': t('slideN', { n: i + 1 }), onclick: () => { finishText(); cur = i; selected = null; refresh(); } },
       h('span', { class: 'n' }, String(i + 1)), renderSlide(s, pres, tw))),
-      h('button', { class: 'thumb', 'aria-label': 'Novi slajd', onclick: addSlide, style: { width: tw + 'px', height: (tw * pres.h / pres.w) + 'px', background: 'var(--bg)', border: '2px dashed var(--line)', fontSize: '24px' } }, '+'));
+      h('button', { class: 'thumb', 'aria-label': t('newSlide'), onclick: addSlide, style: { width: tw + 'px', height: (tw * pres.h / pres.w) + 'px', background: 'var(--bg)', border: '2px dashed var(--line)', fontSize: '24px' } }, '+'));
     (thumbs.children[cur] as HTMLElement)?.scrollIntoView({ inline: 'nearest', block: 'nearest' });
   }
   function refresh() { draw(); drawBar(); drawThumbs(); save(); }
-  function undo() { const s = undoStack.pop(); if (!s) { toast('Nema šta poništiti'); return; } pres.slides = JSON.parse(s); cur = Math.min(cur, pres.slides.length - 1); selected = null; refresh(); }
+  function undo() { const s = undoStack.pop(); if (!s) { toast(t('nothingToUndo')); return; } pres.slides = JSON.parse(s); cur = Math.min(cur, pres.slides.length - 1); selected = null; refresh(); }
   function moveSlide(d: number) { const j = cur + d; if (j < 0 || j >= pres.slides.length) return; snap(); const [s] = pres.slides.splice(cur, 1); pres.slides.splice(j, 0, s); cur = j; refresh(); }
   async function addSlide() {
-    const l = await choose('Novi slajd', [{ value: 'content', label: 'Naslov i tekst' }, { value: 'title', label: 'Naslovni slajd' }, { value: 'blank', label: 'Prazan slajd' }] as const as any);
+    const l = await choose(t('newSlide'), [{ value: 'content', label: t('layoutContent') }, { value: 'title', label: t('layoutTitle') }, { value: 'blank', label: t('layoutBlank') }]);
     if (!l) return;
-    snap(); const ns = newSlide(pres.w, pres.h, l as any); ns.bg = slide().bg; pres.slides.splice(cur + 1, 0, ns); cur++; selected = null; refresh();
+    snap(); const ns = newSlide(pres.w, pres.h, l as any, { title: t('slideTitleText'), subtitle: t('slideSubtitleText'), heading: t('slideHeadingText'), body: t('slideBodyText') }); ns.bg = slide().bg; pres.slides.splice(cur + 1, 0, ns); cur++; selected = null; refresh();
   }
   async function addImage() {
     const [f] = await pickFile('image/*');
@@ -182,15 +183,15 @@ export function mount(root: HTMLElement, pres: Pres, api: EditorApi) {
       if (Math.abs(dx) > 40 && Math.abs(dx) > Math.abs(e.clientY - sy)) go(dx < 0 ? 1 : -1);
       else go(e.clientX > window.innerWidth / 3 ? 1 : -1);
     });
-    wrap.append(h('button', { class: 'icon-btn close', 'aria-label': 'Zatvori prikaz', onclick: close }, '✕'), counter);
+    wrap.append(h('button', { class: 'icon-btn close', 'aria-label': t('closeShow'), onclick: close }, '✕'), counter);
     document.body.appendChild(wrap);
     window.addEventListener('keydown', key); window.addEventListener('resize', show);
     try { document.documentElement.requestFullscreen?.().catch(() => { /* */ }); } catch { /* */ }
     show();
   }
 
-  const playBtn = h('button', { class: 'icon-btn', 'aria-label': 'Prikaži prezentaciju', 'data-testid': 'play', onclick: () => present(0), title: 'Prikaži od početka' }, '▶️');
-  const exportBtn = h('button', { class: 'btn primary', 'data-testid': 'export', style: { minHeight: '38px', padding: '0 12px' }, onclick: () => { save.flush(); exportFile(api.meta.name, 'pptx', () => presToPptx(pres)); } }, 'Sačuvaj');
+  const playBtn = h('button', { class: 'icon-btn', 'aria-label': t('playShow'), 'data-testid': 'play', onclick: () => present(0), title: t('playFromStart') }, '▶️');
+  const exportBtn = h('button', { class: 'btn primary', 'data-testid': 'export', style: { minHeight: '38px', padding: '0 12px' }, onclick: () => { save.flush(); exportFile(api.meta.name, 'pptx', () => presToPptx(pres)); } }, t('saveExport'));
   root.append(topbar(api, [playBtn, exportBtn]), elBar, main, thumbs);
   const onResize = debounce(() => { draw(); }, 150);
   window.addEventListener('resize', onResize);

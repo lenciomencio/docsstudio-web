@@ -2,11 +2,13 @@
 import { Document, Packer, Paragraph, TextRun, HeadingLevel, AlignmentType, ImageRun, Table, TableRow, TableCell, WidthType, LevelFormat } from 'docx';
 import { PDFDocument, PDFFont, rgb, degrees, PDFPage } from 'pdf-lib';
 import fontkit from '@pdf-lib/fontkit';
+import { hasRTL, firstStrongDir, embedRtlFont, drawRtlText, rtlWidth, RtlFont } from './rtltext';
 
 export interface Run { text: string; b?: boolean; i?: boolean; u?: boolean }
 export type Align = 'left' | 'center' | 'right' | 'justify';
 export interface ImageData { data: Uint8Array; type: 'png' | 'jpg'; w: number; h: number }
 export interface Block {
+  rtl?: boolean;
   kind: 'p' | 'h1' | 'h2' | 'h3' | 'li' | 'img' | 'table';
   list?: 'ul' | 'ol';
   level?: number;
@@ -19,12 +21,12 @@ export interface Block {
 
 const ALIGN = { left: AlignmentType.LEFT, center: AlignmentType.CENTER, right: AlignmentType.RIGHT, justify: AlignmentType.JUSTIFIED } as const;
 
-function textRuns(runs: Run[], extra: { size?: number } = {}): TextRun[] {
+function textRuns(runs: Run[], extra: { size?: number; rtl?: boolean } = {}): TextRun[] {
   const out: TextRun[] = [];
   for (const r of runs) {
     const lines = r.text.split('\n');
     lines.forEach((line, idx) => {
-      out.push(new TextRun({ text: line, bold: r.b, italics: r.i, underline: r.u ? {} : undefined, break: idx > 0 ? 1 : undefined, size: extra.size }));
+      out.push(new TextRun({ text: line, bold: r.b, italics: r.i, underline: r.u ? {} : undefined, break: idx > 0 ? 1 : undefined, size: extra.size, rightToLeft: extra.rtl || undefined }));
     });
   }
   return out;
@@ -32,6 +34,7 @@ function textRuns(runs: Run[], extra: { size?: number } = {}): TextRun[] {
 
 export async function blocksToDocx(blocks: Block[], title = 'Dokument'): Promise<Uint8Array> {
   const children: (Paragraph | Table)[] = [];
+  const rtlOf = (b: Block) => b.rtl ?? firstStrongDir(b.kind === 'table' ? (b.rows ?? []).flat().flat().map(r => r.text).join(' ') : b.runs.map(r => r.text).join('')) === 'rtl';
   const olIds = new Set<number>();
   for (const b of blocks) {
     const alignment = b.align ? ALIGN[b.align] : undefined;
@@ -42,15 +45,15 @@ export async function blocksToDocx(blocks: Block[], title = 'Dokument'): Promise
       const cols = Math.max(...b.rows.map(r => r.length));
       children.push(new Table({
         width: { size: 100, type: WidthType.PERCENTAGE },
-        rows: b.rows.map(r => new TableRow({ children: Array.from({ length: cols }, (_, i) => new TableCell({ children: [new Paragraph({ children: textRuns(r[i] ?? []) })] })) })),
+        rows: b.rows.map(r => new TableRow({ children: Array.from({ length: cols }, (_, i) => new TableCell({ children: [new Paragraph({ bidirectional: firstStrongDir((r[i] ?? []).map(x => x.text).join('')) === 'rtl' || undefined, children: textRuns(r[i] ?? [], { rtl: firstStrongDir((r[i] ?? []).map(x => x.text).join('')) === 'rtl' }) })] })) })),
       }));
     } else if (b.kind === 'li') {
       const level = Math.min(b.level ?? 0, 8);
-      if (b.list === 'ol') { olIds.add(b.listId ?? 0); children.push(new Paragraph({ alignment, children: textRuns(b.runs), numbering: { reference: 'ds-num', level, instance: b.listId ?? 0 } })); }
-      else children.push(new Paragraph({ alignment, children: textRuns(b.runs), bullet: { level } }));
+      if (b.list === 'ol') { olIds.add(b.listId ?? 0); children.push(new Paragraph({ alignment, bidirectional: rtlOf(b) || undefined, children: textRuns(b.runs, { rtl: rtlOf(b) }), numbering: { reference: 'ds-num', level, instance: b.listId ?? 0 } })); }
+      else children.push(new Paragraph({ alignment, bidirectional: rtlOf(b) || undefined, children: textRuns(b.runs, { rtl: rtlOf(b) }), bullet: { level } }));
     } else {
       const heading = b.kind === 'h1' ? HeadingLevel.HEADING_1 : b.kind === 'h2' ? HeadingLevel.HEADING_2 : b.kind === 'h3' ? HeadingLevel.HEADING_3 : undefined;
-      children.push(new Paragraph({ alignment, heading, children: textRuns(b.runs) }));
+      children.push(new Paragraph({ alignment, heading, bidirectional: rtlOf(b) || undefined, children: textRuns(b.runs, { rtl: rtlOf(b) }) }));
     }
   }
   const doc = new Document({
@@ -65,17 +68,18 @@ export async function blocksToDocx(blocks: Block[], title = 'Dokument'): Promise
 }
 
 // ---------------- PDF export (simple flow layout) ----------------
-export interface PdfFonts { regular: Uint8Array; bold: Uint8Array }
+export interface PdfFonts { regular: Uint8Array; bold: Uint8Array; arabic?: Uint8Array }
 const A4: [number, number] = [595.28, 841.89];
 const M = 56;
 
-interface Word { text: string; font: PDFFont; size: number; i?: boolean; u?: boolean; w: number; space: number; br?: boolean }
+interface Word { text: string; font: PDFFont; size: number; i?: boolean; u?: boolean; w: number; space: number; br?: boolean; rtlFont?: RtlFont }
 
 export async function blocksToPdf(blocks: Block[], fonts: PdfFonts): Promise<Uint8Array> {
   const pdf = await PDFDocument.create();
   pdf.registerFontkit(fontkit);
   const reg = await pdf.embedFont(fonts.regular, { subset: true });
   const bold = await pdf.embedFont(fonts.bold, { subset: true });
+  const arabic = fonts.arabic ? await embedRtlFont(pdf, fonts.arabic) : undefined;
   let page: PDFPage = pdf.addPage(A4);
   let y = A4[1] - M;
   const maxW = A4[0] - 2 * M;
@@ -93,7 +97,8 @@ export async function blocksToPdf(blocks: Block[], fonts: PdfFonts): Promise<Uin
         for (const part of parts) {
           if (part === '') continue;
           if (/^\s+$/.test(part)) { if (words.length) words[words.length - 1].space += font.widthOfTextAtSize(' ', size); continue; }
-          words.push({ text: part, font, size, i: r.i, u: r.u, w: safeWidth(font, part, size), space: 0 });
+          const rf = arabic && hasRTL(part) ? arabic : undefined;
+          words.push({ text: part, font, size, i: r.i, u: r.u, w: rf ? rtlWidth(rf, part, size) : safeWidth(font, part, size), space: 0, rtlFont: rf });
         }
       });
     }
@@ -131,21 +136,31 @@ export async function blocksToPdf(blocks: Block[], fonts: PdfFonts): Promise<Uin
     lines.forEach((line, li) => {
       ensure(lh);
       const base = y - size;
+      const rtlLine = line.some(w => w.rtlFont) || (align !== 'left' && line.some(w => hasRTL(w.text)));
+      const baseDir = rtlLine ? firstStrongDir(line.map(w => w.text).join(' ')) : undefined;
+      const rtlPara = baseDir === 'rtl';
       const contentW = line.reduce((a, w, i) => a + w.w + (i < line.length - 1 ? w.space : 0), 0);
+      // visual order of words: for an RTL paragraph the first logical word is on the right
+      const order = line.map((_, i) => i);
+      if (rtlPara) order.reverse();
+      const visualLevel = (w: Word) => (hasRTL(w.text) ? 1 : 0);
       let x = x0;
       let extra = 0;
       if (align === 'center') x = x0 + (width - contentW) / 2;
-      else if (align === 'right') x = x0 + width - contentW;
-      else if (align === 'justify' && li < lines.length - 1 && line.length > 1) extra = (width - contentW) / (line.length - 1);
-      for (let i = 0; i < line.length; i++) {
+      else if (align === 'right' || ((align === 'left' || align === 'justify') && rtlPara)) x = x0 + width - contentW;
+      else if (align === 'justify' && !rtlPara && li < lines.length - 1 && line.length > 1) extra = (width - contentW) / (line.length - 1);
+      void visualLevel;
+      for (let k = 0; k < order.length; k++) {
+        const i = order[k];
         const w = line[i];
         if (w.text) {
           try {
-            page.drawText(w.text, { x, y: base, size: w.size, font: w.font, color: rgb(0.1, 0.1, 0.12), xSkew: w.i ? degrees(12) : undefined });
+            if (w.rtlFont) drawRtlText(page, w.text, { x, y: base, size: w.size, font: w.rtlFont, color: rgb(0.1, 0.1, 0.12), xSkewDeg: w.i ? 12 : undefined });
+            else page.drawText(w.text, { x, y: base, size: w.size, font: w.font, color: rgb(0.1, 0.1, 0.12), xSkew: w.i ? degrees(12) : undefined });
           } catch { /* unsupported glyphs */ }
           if (w.u) page.drawLine({ start: { x, y: base - 1.5 }, end: { x: x + w.w, y: base - 1.5 }, thickness: 0.6, color: rgb(0.1, 0.1, 0.12) });
         }
-        x += w.w + (i < line.length - 1 ? w.space + extra : 0);
+        x += w.w + (k < order.length - 1 ? (rtlPara ? line[order[k + 1]].space : w.space) + extra : 0);
       }
       y -= lh;
     });

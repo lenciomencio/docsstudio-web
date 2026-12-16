@@ -1,4 +1,5 @@
 import { h, modal, toast, fmtSize } from './ui';
+import { t } from './i18n';
 
 export const MIME: Record<string, string> = {
   pdf: 'application/pdf',
@@ -9,7 +10,7 @@ export const MIME: Record<string, string> = {
 };
 
 export function safeName(name: string, ext: string) {
-  const base = (name || 'dokument').replace(/[\\/:*?"<>|]+/g, '_').replace(/\.(pdf|docx|xlsx|pptx|csv)$/i, '').trim() || 'dokument';
+  const base = (name || t('defFile')).replace(/[\\/:*?"<>|]+/g, '_').replace(/\.(pdf|docx|xlsx|pptx|csv)$/i, '').trim() || t('defFile');
   return base + '.' + ext;
 }
 
@@ -27,9 +28,9 @@ export const canShareFiles = () => {
 
 /** Generate a file, then offer Share / Save buttons (share must run inside a fresh tap on iOS). */
 export async function exportFile(name: string, ext: string, gen: () => Promise<Uint8Array | string | Blob>) {
-  const status = h('p', { class: 'muted' }, 'Pripremam fajl…');
+  const status = h('p', { class: 'muted' }, t('preparing'));
   const actions = h('div', { class: 'row end wrap' });
-  const m = modal('Izvoz: .' + ext, h('div', { class: 'stack' }, status, actions));
+  const m = modal(t('exportTitle', { ext }), h('div', { class: 'stack' }, status, actions));
   try {
     const out = await gen();
     const blob = out instanceof Blob ? out : new Blob([out as BlobPart], { type: MIME[ext] ?? 'application/octet-stream' });
@@ -40,13 +41,13 @@ export async function exportFile(name: string, ext: string, gen: () => Promise<U
     if (canShareFiles() && navigator.canShare({ files: [file] })) {
       actions.appendChild(h('button', { class: 'btn primary', onclick: async () => {
         try { await navigator.share({ files: [file], title: filename }); m.close(); }
-        catch (e) { if ((e as Error).name !== 'AbortError') { toast('Dijeljenje nije uspjelo, preuzimam fajl.'); download(blob, filename); } }
-      } }, '📤 Podijeli'));
+        catch (e) { if ((e as Error).name !== 'AbortError') { toast(t('shareFailed')); download(blob, filename); } }
+      } }, t('share')));
     }
-    actions.appendChild(h('button', { class: 'btn' + (actions.childElementCount ? '' : ' primary'), 'data-testid': 'download', onclick: () => { download(blob, filename); toast('Sačuvano: ' + filename); m.close(); } }, '⬇️ Sačuvaj'));
+    actions.appendChild(h('button', { class: 'btn' + (actions.childElementCount ? '' : ' primary'), 'data-testid': 'download', onclick: () => { download(blob, filename); toast(t('savedAs', { name: filename })); m.close(); } }, '⬇️ ' + t('save')));
   } catch (e) {
     console.error(e);
-    status.textContent = 'Greška pri izvozu: ' + (e as Error).message;
+    status.textContent = t('exportError', { msg: (e as Error).message });
     status.className = 'error';
   }
 }

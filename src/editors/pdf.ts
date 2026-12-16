@@ -1,3 +1,4 @@
+import { t as tr } from '../i18n';
 import * as pdfjs from 'pdfjs-dist/legacy/build/pdf.mjs';
 import workerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
 import { h, s, debounce, modal, ask, toast, pickFile, confirmBox } from '../ui';
@@ -35,9 +36,9 @@ export function mount(root: HTMLElement, state: State, api: EditorApi) {
   const scroll = h('div', { class: 'pdf-scroll', 'data-testid': 'pdf-scroll' });
   const banner = h('div', { class: 'banner', style: { display: 'none' } });
   const bottom = h('div', { class: 'bottombar' });
-  const formBtn = h('button', { class: 'icon-btn', title: 'Formular', 'aria-label': 'Popuni formular', 'data-testid': 'form-btn', style: { display: 'none' }, onclick: () => openForm() }, '📝');
-  const pagesBtn = h('button', { class: 'icon-btn', title: 'Stranice', 'aria-label': 'Stranice', 'data-testid': 'pages-btn', onclick: () => openPages() }, '🗂');
-  const exportBtn = h('button', { class: 'btn primary', 'data-testid': 'export', style: { minHeight: '38px', padding: '0 12px' }, onclick: () => doExport() }, 'Sačuvaj');
+  const formBtn = h('button', { class: 'icon-btn', title: tr('form'), 'aria-label': tr('fillForm'), 'data-testid': 'form-btn', style: { display: 'none' }, onclick: () => openForm() }, '📝');
+  const pagesBtn = h('button', { class: 'icon-btn', title: tr('pages'), 'aria-label': tr('pages'), 'data-testid': 'pages-btn', onclick: () => openPages() }, '🗂');
+  const exportBtn = h('button', { class: 'btn primary', 'data-testid': 'export', style: { minHeight: '38px', padding: '0 12px' }, onclick: () => doExport() }, tr('saveExport'));
   root.append(topbar(api, [formBtn, pagesBtn, exportBtn]), banner, scroll, bottom);
 
   interface PageView { ref: PRef; el: HTMLElement; canvas: HTMLCanvasElement; svg: SVGSVGElement; dw: number; dh: number; rendered: number; task?: pdfjs.RenderTask }
@@ -160,14 +161,14 @@ export function mount(root: HTMLElement, state: State, api: EditorApi) {
         const upf = async () => {
           v.svg.removeEventListener('pointermove', mv); v.svg.removeEventListener('pointerup', upf); v.svg.removeEventListener('pointercancel', upf);
           if (moved) save();
-          else if (a.kind === 'text') { const t = await ask('Uredi tekst', { value: a.text, multiline: true, ok: 'Sačuvaj' }); if (t !== null) { snap(); if (t.trim()) a.text = t; else state.annots[v.ref.key] = list.filter(q => q !== a); drawAnnots(v); save(); } }
+          else if (a.kind === 'text') { const t = await ask(tr('editText'), { value: a.text, multiline: true, ok: tr('save') }); if (t !== null) { snap(); if (t.trim()) a.text = t; else state.annots[v.ref.key] = list.filter(q => q !== a); drawAnnots(v); save(); } }
         };
         v.svg.addEventListener('pointermove', mv); v.svg.addEventListener('pointerup', upf); v.svg.addEventListener('pointercancel', upf);
         return;
       }
       e.preventDefault();
       if (tool === 'text') {
-        const t = await ask('Tekst na stranici', { multiline: true, ok: 'Dodaj', placeholder: 'Npr. ime, datum, napomena' });
+        const t = await ask(tr('textOnPage'), { multiline: true, ok: tr('add'), placeholder: tr('textPlaceholder') });
         if (t && t.trim()) { const size = Math.round(v.dw / 42); add(v, { id: newId(), kind: 'text', x, y: y - size * 0.5, size, text: t, color }); setTool('view'); }
         return;
       }
@@ -177,7 +178,7 @@ export function mount(root: HTMLElement, state: State, api: EditorApi) {
         const w = v.dw * 0.3, hh = w * img.naturalHeight / img.naturalWidth;
         const a: Annot = { id: newId(), kind: 'image', x: x - w / 2, y: y - hh / 2, w, h: hh, src: pendingSig };
         add(v, a); selectedId = a.id; setTool('view'); drawAnnots(v);
-        toast('Potpis dodat. Povuci ga ili promijeni veličinu.');
+        toast(tr('signatureAdded'));
         return;
       }
       v.svg.setPointerCapture(e.pointerId);
@@ -208,14 +209,14 @@ export function mount(root: HTMLElement, state: State, api: EditorApi) {
 
   // ---------- tools ----------
   const toolDefs: { t: Tool; icon: string; label: string }[] = [
-    { t: 'view', icon: '👆', label: 'Pregled' }, { t: 'text', icon: '🔤', label: 'Tekst' }, { t: 'ink', icon: '✏️', label: 'Olovka' },
-    { t: 'highlight', icon: '🖍', label: 'Marker' }, { t: 'sign', icon: '✍️', label: 'Potpis' }, { t: 'erase', icon: '🧽', label: 'Gumica' },
+    { t: 'view', icon: '👆', label: tr('toolView') }, { t: 'text', icon: '🔤', label: tr('toolText') }, { t: 'ink', icon: '✏️', label: tr('toolInk') },
+    { t: 'highlight', icon: '🖍', label: tr('toolHighlight') }, { t: 'sign', icon: '✍️', label: tr('toolSign') }, { t: 'erase', icon: '🧽', label: tr('toolErase') },
   ];
   function setTool(t: Tool) {
     tool = t;
     if (t !== 'view') selectedId = null;
     root.classList.toggle('drawing', t !== 'view');
-    const msg: Partial<Record<Tool, string>> = { text: 'Dodirni mjesto gdje želiš tekst', ink: 'Crtaj prstom po stranici', highlight: 'Povuci preko teksta koji želiš označiti', sign: pendingSig ? 'Dodirni mjesto za potpis' : '', erase: 'Dodirni oznaku koju želiš obrisati' };
+    const msg: Partial<Record<Tool, string>> = { text: tr('hintText'), ink: tr('hintInk'), highlight: tr('hintHighlight'), sign: pendingSig ? tr('hintSign') : '', erase: tr('hintErase') };
     banner.textContent = msg[t] ?? ''; banner.style.display = msg[t] ? '' : 'none';
     drawBottom(); views.forEach(drawAnnots);
   }
@@ -224,12 +225,12 @@ export function mount(root: HTMLElement, state: State, api: EditorApi) {
     const curColor = tool === 'highlight' ? hlColor : color;
     bottom.replaceChildren(
       ...toolDefs.map(d => h('button', { class: 'tool' + (tool === d.t ? ' on' : ''), 'data-testid': 'tool-' + d.t, onclick: () => { if (d.t === 'sign') openSignature(); else setTool(d.t); } }, h('span', {}, d.icon), d.label)),
-      h('button', { class: 'tool', 'aria-label': 'Boja', onclick: () => {
+      h('button', { class: 'tool', 'aria-label': tr('color'), onclick: () => {
         const i = (colorList.indexOf(curColor) + 1) % colorList.length;
         if (tool === 'highlight') hlColor = colorList[i]; else color = colorList[i];
         drawBottom();
-      } }, h('span', {}, h('i', { class: 'color-dot', style: { display: 'inline-block', background: curColor } })), 'Boja'),
-      h('button', { class: 'tool', 'data-testid': 'undo', onclick: () => { const st = undoStack.pop(); if (!st) { toast('Nema šta poništiti'); return; } state.annots = JSON.parse(st); views.forEach(drawAnnots); save(); } }, h('span', {}, '↶'), 'Poništi'),
+      } }, h('span', {}, h('i', { class: 'color-dot', style: { display: 'inline-block', background: curColor } })), tr('color')),
+      h('button', { class: 'tool', 'data-testid': 'undo', onclick: () => { const st = undoStack.pop(); if (!st) { toast(tr('nothingToUndo')); return; } state.annots = JSON.parse(st); views.forEach(drawAnnots); save(); } }, h('span', {}, '↶'), tr('undo')),
     );
   }
 
@@ -240,22 +241,22 @@ export function mount(root: HTMLElement, state: State, api: EditorApi) {
     let drawn = false;
     const list = h('div', { class: 'sig-list' });
     const renderSaved = () => list.replaceChildren(...saved.map((src, i) => h('div', { class: 'row' },
-      h('button', { class: 'sig-item', 'aria-label': 'Koristi sačuvani potpis', onclick: () => { use(src); } }, h('img', { src, alt: 'Potpis' })),
-      h('button', { class: 'icon-btn', 'aria-label': 'Obriši potpis', onclick: async () => { saved.splice(i, 1); await kvSet('signatures', saved); renderSaved(); } }, '🗑'))));
+      h('button', { class: 'sig-item', 'aria-label': tr('useSavedSignature'), onclick: () => { use(src); } }, h('img', { src, alt: tr('toolSign') })),
+      h('button', { class: 'icon-btn', 'aria-label': tr('deleteSignature'), onclick: async () => { saved.splice(i, 1); await kvSet('signatures', saved); renderSaved(); } }, '🗑'))));
     renderSaved();
     const use = (src: string) => { pendingSig = src; m.close(); setTool('sign'); };
-    const m = modal('Potpis', h('div', { class: 'stack' },
-      saved.length ? h('div', { class: 'stack' }, h('strong', {}, 'Sačuvani potpisi'), list) : null,
-      h('strong', {}, 'Nacrtaj novi potpis prstom'),
+    const m = modal(tr('toolSign'), h('div', { class: 'stack' },
+      saved.length ? h('div', { class: 'stack' }, h('strong', {}, tr('savedSignatures')), list) : null,
+      h('strong', {}, tr('drawSignature')),
       canvas,
       h('div', { class: 'row end' },
-        h('button', { class: 'btn', onclick: () => { const c = canvas.getContext('2d')!; c.clearRect(0, 0, canvas.width, canvas.height); drawn = false; } }, 'Očisti'),
+        h('button', { class: 'btn', onclick: () => { const c = canvas.getContext('2d')!; c.clearRect(0, 0, canvas.width, canvas.height); drawn = false; } }, tr('clear')),
         h('button', { class: 'btn primary', 'data-testid': 'sig-use', onclick: async () => {
-          if (!drawn) { toast('Prvo nacrtaj potpis'); return; }
+          if (!drawn) { toast(tr('drawFirst')); return; }
           const src = trimCanvas(canvas);
           if (!saved.includes(src)) { saved.unshift(src); await kvSet('signatures', saved.slice(0, 5)); }
           use(src);
-        } }, 'Koristi potpis'))));
+        } }, tr('useSignature')))));
     requestAnimationFrame(() => {
       const r = canvas.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
       canvas.width = r.width * dpr; canvas.height = r.height * dpr;
@@ -294,14 +295,14 @@ export function mount(root: HTMLElement, state: State, api: EditorApi) {
       const set = (v: string | boolean) => { values[f.key] = v; };
       if (f.type === 'checkbox') { const i = h('input', { type: 'checkbox', checked: !!f.value, style: { width: '26px', height: '26px' } }) as HTMLInputElement; i.onchange = () => set(i.checked); input = i; }
       else if (f.options && f.options.length) { const sel = h('select', { class: 'input' }, h('option', { value: '' }, '—'), f.options.map(o => h('option', { value: o, selected: o === f.value }, o))) as HTMLSelectElement; sel.onchange = () => set(sel.value); input = sel; }
-      else if (f.multiline) { const t = h('textarea', { class: 'input', rows: 3 }) as HTMLTextAreaElement; t.value = String(f.value ?? ''); t.oninput = () => set(t.value); input = t; }
-      else { const t = h('input', { class: 'input', type: 'text' }) as HTMLInputElement; t.value = String(f.value ?? ''); t.oninput = () => set(t.value); input = t; }
-      return h('div', { class: 'field' }, h('label', {}, f.name + (state.srcs.length > 1 ? ' (fajl ' + (f.src + 1) + ')' : '')), input);
+      else if (f.multiline) { const t = h('textarea', { class: 'input', rows: 3 }) as HTMLTextAreaElement; t.value = String(f.value ?? ''); t.dir = 'auto'; t.oninput = () => set(t.value); input = t; }
+      else { const t = h('input', { class: 'input', type: 'text' }) as HTMLInputElement; t.value = String(f.value ?? ''); t.dir = 'auto'; t.oninput = () => set(t.value); input = t; }
+      return h('div', { class: 'field' }, h('label', {}, f.name + (state.srcs.length > 1 ? tr('fileN', { n: f.src + 1 }) : '')), input);
     });
     const flat = h('input', { type: 'checkbox', checked: !!state.flatten }) as HTMLInputElement;
-    const m = modal('Popuni formular', h('div', { class: 'stack', 'data-testid': 'form-panel' }, ...inputs,
-      h('label', { class: 'row' }, flat, 'Zaključaj polja pri čuvanju (ne mogu se više mijenjati)'),
-      h('div', { class: 'row end' }, h('button', { class: 'btn', onclick: () => m.close() }, 'Otkaži'), h('button', { class: 'btn primary', 'data-testid': 'form-apply', onclick: async () => {
+    const m = modal(tr('fillForm'), h('div', { class: 'stack', 'data-testid': 'form-panel' }, ...inputs,
+      h('label', { class: 'row' }, flat, tr('flattenFields')),
+      h('div', { class: 'row end' }, h('button', { class: 'btn', onclick: () => m.close() }, tr('cancel')), h('button', { class: 'btn primary', 'data-testid': 'form-apply', onclick: async () => {
         state.flatten = flat.checked;
         if (Object.keys(values).length) {
           const { loadFonts } = await import('../fonts');
@@ -312,12 +313,12 @@ export function mount(root: HTMLElement, state: State, api: EditorApi) {
             if (!Object.keys(fv).length) continue;
             const { PDFDocument } = await import('pdf-lib');
             const n = (await PDFDocument.load(state.srcs[si], { ignoreEncryption: true })).getPageCount();
-            state.srcs[si] = await savePdf({ srcs: [state.srcs[si]], pages: Array.from({ length: n }, (_, i) => ({ src: 0, index: i, rot: 0 })), pageKeys: [], annots: {}, fieldValues: fv, font });
+            state.srcs[si] = await savePdf({ srcs: [state.srcs[si]], pages: Array.from({ length: n }, (_, i) => ({ src: 0, index: i, rot: 0 })), pageKeys: [], annots: {}, fieldValues: fv, font, rtlFont: (await loadFonts()).arabic });
           }
           await loadDocs(); await refreshFields(); await layout();
         }
-        save(); m.close(); toast('Formular popunjen ✓');
-      } }, 'Primijeni'))), { wide: true });
+        save(); m.close(); toast(tr('formFilled'));
+      } }, tr('apply')))), { wide: true });
   }
 
   // ---------- pages ----------
@@ -335,22 +336,22 @@ export function mount(root: HTMLElement, state: State, api: EditorApi) {
         page.render({ canvas: c, canvasContext: c.getContext('2d')!, viewport: vp, annotationMode: pdfjs.AnnotationMode.ENABLE } as any);
         const rot = (dir: 90 | -90) => { const v = views.find(x => x.ref.key === ref.key); const dw = v?.dw ?? vp0.width, dh = v?.dh ?? vp0.height; state.annots[ref.key] = rotateAnnots(state.annots[ref.key] ?? [], dw, dh, dir); ref.rot = (ref.rot + dir + 360) % 360; changed(); };
         const mv = (d: number) => { const j = i + d; if (j < 0 || j >= state.pages.length) return; const [p] = state.pages.splice(i, 1); state.pages.splice(j, 0, p); changed(); };
-        cards.push(h('div', { class: 'page-card' }, c, h('small', {}, 'Stranica ' + (i + 1)),
+        cards.push(h('div', { class: 'page-card' }, c, h('small', {}, tr('pageN', { n: i + 1 })),
           h('div', { class: 'row' },
-            h('button', { class: 'icon-btn', 'aria-label': 'Rotiraj lijevo', onclick: () => rot(-90) }, '⟲'),
-            h('button', { class: 'icon-btn', 'aria-label': 'Rotiraj desno', 'data-testid': 'rot-' + i, onclick: () => rot(90) }, '⟳'),
-            h('button', { class: 'icon-btn', 'aria-label': 'Pomjeri naprijed', onclick: () => mv(-1) }, '◀'),
-            h('button', { class: 'icon-btn', 'aria-label': 'Pomjeri nazad', 'data-testid': 'move-down-' + i, onclick: () => mv(1) }, '▶'),
-            h('button', { class: 'icon-btn', 'aria-label': 'Obriši stranicu', 'data-testid': 'del-page-' + i, onclick: async () => {
-              if (state.pages.length === 1) { toast('PDF mora imati bar jednu stranicu'); return; }
-              if (await confirmBox('Obriši stranicu', 'Obrisati stranicu ' + (i + 1) + '?')) { state.pages.splice(i, 1); changed(); }
+            h('button', { class: 'icon-btn', 'aria-label': tr('rotateLeft'), onclick: () => rot(-90) }, '⟲'),
+            h('button', { class: 'icon-btn', 'aria-label': tr('rotateRight'), 'data-testid': 'rot-' + i, onclick: () => rot(90) }, '⟳'),
+            h('button', { class: 'icon-btn', 'aria-label': tr('moveEarlier'), onclick: () => mv(-1) }, '◀'),
+            h('button', { class: 'icon-btn', 'aria-label': tr('moveLater'), 'data-testid': 'move-down-' + i, onclick: () => mv(1) }, '▶'),
+            h('button', { class: 'icon-btn', 'aria-label': tr('deletePage'), 'data-testid': 'del-page-' + i, onclick: async () => {
+              if (state.pages.length === 1) { toast(tr('needOnePage')); return; }
+              if (await confirmBox(tr('deletePage'), tr('deletePageText', { n: i + 1 }))) { state.pages.splice(i, 1); changed(); }
             } }, '🗑'))));
       }
       grid.replaceChildren(...cards);
     };
     let dirty = false;
     const changed = () => { dirty = true; save(); redraw(); };
-    const m = modal('Stranice', h('div', { class: 'stack' },
+    const m = modal(tr('pages'), h('div', { class: 'stack' },
       h('div', { class: 'row wrap' },
         h('button', { class: 'btn', 'data-testid': 'merge', onclick: async () => {
           const files = await pickFile('.pdf,application/pdf', true);
@@ -361,13 +362,13 @@ export function mount(root: HTMLElement, state: State, api: EditorApi) {
               const si = state.srcs.length;
               state.srcs.push(b); docs.push(d);
               for (let i = 0; i < d.numPages; i++) state.pages.push({ src: si, index: i, rot: 0, key: newId() });
-              toast('Dodato: ' + f.name + ' (' + d.numPages + ' str.)');
-            } catch (e) { toast('Ne mogu otvoriti ' + f.name); }
+              toast(tr('merged', { name: f.name, n: d.numPages }));
+            } catch (e) { toast(tr('cannotOpenNamed', { name: f.name })); }
           }
           await refreshFields();
           changed();
-        } }, '➕ Spoji sa drugim PDF-om'),
-        h('button', { class: 'btn primary', onclick: () => m.close() }, 'Gotovo')),
+        } }, tr('mergePdf')),
+        h('button', { class: 'btn primary', onclick: () => m.close() }, tr('doneBtn'))),
       grid), { wide: true, onClose: () => { if (dirty) layout(); } });
     redraw();
   }
@@ -377,7 +378,7 @@ export function mount(root: HTMLElement, state: State, api: EditorApi) {
     exportFile(api.meta.name, 'pdf', async () => {
       const { loadFonts } = await import('../fonts');
       const font = (await loadFonts()).regular;
-      return savePdf({ srcs: state.srcs, pages: state.pages, pageKeys: state.pages.map(p => p.key), annots: state.annots, fieldValues: {}, flatten: state.flatten, font });
+      return savePdf({ srcs: state.srcs, pages: state.pages, pageKeys: state.pages.map(p => p.key), annots: state.annots, fieldValues: {}, flatten: state.flatten, font, rtlFont: (await loadFonts()).arabic });
     });
   }
 
@@ -389,10 +390,10 @@ export function mount(root: HTMLElement, state: State, api: EditorApi) {
       await loadDocs();
       await layout();
       await refreshFields();
-      if (fields.length) toast('Ovaj PDF ima formular. Dodirni 📝 da ga popuniš.', 3000);
+      if (fields.length) toast(tr('hasForm'), 3000);
     } catch (e) {
       console.error(e);
-      scroll.replaceChildren(h('p', { class: 'error', style: { padding: '20px' } }, 'PDF se ne može prikazati: ' + (e as Error).message));
+      scroll.replaceChildren(h('p', { class: 'error', style: { padding: '20px' } }, tr('pdfCannotShow', { msg: (e as Error).message })));
     }
   })();
   return () => { disposed = true; save.flush(); io.disconnect(); window.removeEventListener('resize', onResize); tasks.forEach(t => t.destroy()); };

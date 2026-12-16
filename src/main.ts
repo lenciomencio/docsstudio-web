@@ -1,5 +1,6 @@
 import './style.css';
 import { h, toast, confirmBox, pickFile, ask, fmtSize } from './ui';
+import { LANGS, isLang, t, getLang, setLang, onLangChange, locale, Lang } from './i18n';
 import { listRecent, getMeta, getData, saveDoc, deleteDoc, newId, Meta, DocType, renameDoc, requestPersistence } from './store';
 
 export interface EditorApi {
@@ -24,6 +25,14 @@ export const TYPE_INFO: Record<DocType, { label: string; icon: string; color: st
 };
 
 const app = document.getElementById('app')!;
+export const APP_VERSION = '1.1';
+
+function langSwitch() {
+  const sel = h('select', { class: 'lang-select', 'data-testid': 'lang-select', 'aria-label': t('language') },
+    LANGS.map(l => h('option', { value: l.id, selected: getLang() === l.id, lang: l.id === 'sr' ? 'sr-Latn' : l.id }, l.label))) as HTMLSelectElement;
+  sel.addEventListener('change', () => { if (isLang(sel.value)) setLang(sel.value); });
+  return sel;
+}
 let cleanup: (() => void) | void;
 
 function badge(t: DocType) { const i = TYPE_INFO[t]; return h('span', { class: 'badge', style: { background: i.color } }, i.icon); }
@@ -35,10 +44,10 @@ export async function createDoc(type: DocType, name: string, state: unknown) {
 }
 
 async function newOf(type: DocType) {
-  if (type === 'docx') return createDoc('docx', 'Novi dokument', { html: '<h1>Novi dokument</h1><p><br></p>' });
-  if (type === 'xlsx') { const { newWorkbook } = await import('./core/xlsxio'); return createDoc('xlsx', 'Nova tabela', { sheets: newWorkbook(), active: 0 }); }
-  if (type === 'pptx') { const { newPres } = await import('./core/pptmodel'); return createDoc('pptx', 'Nova prezentacija', newPres()); }
-  if (type === 'pdf') { const { blankPdf } = await import('./core/pdfops'); const b = await blankPdf(); return createDoc('pdf', 'Novi PDF', { srcs: [b], pages: [{ src: 0, index: 0, rot: 0, key: newId() }], annots: {}, flatten: false }); }
+  if (type === 'docx') return createDoc('docx', t('defDocx'), { html: '<h1>' + t('defDocx') + '</h1><p><br></p>' });
+  if (type === 'xlsx') { const { newWorkbook } = await import('./core/xlsxio'); return createDoc('xlsx', t('defXlsx'), { sheets: newWorkbook(t('defSheet')), active: 0 }); }
+  if (type === 'pptx') { const { newPres } = await import('./core/pptmodel'); return createDoc('pptx', t('defPptx'), newPres({ title: t('slideTitleText'), subtitle: t('slideSubtitleText'), heading: t('slideHeadingText'), body: t('slideBodyText') })); }
+  if (type === 'pdf') { const { blankPdf } = await import('./core/pdfops'); const b = await blankPdf(); return createDoc('pdf', t('defPdf'), { srcs: [b], pages: [{ src: 0, index: 0, rot: 0, key: newId() }], annots: {}, flatten: false }); }
 }
 
 export async function importFile(file: File) {
@@ -64,56 +73,56 @@ export async function importFile(file: File) {
       const { pptxToPres } = await import('./core/pptmodel');
       return createDoc('pptx', name, await pptxToPres(buf));
     }
-    if (ext === 'doc' || ext === 'ppt') toast('Stari .' + ext + ' format nije podržan. Sačuvaj ga kao .' + ext + 'x pa probaj ponovo.', 4000);
-    else toast('Ovaj tip fajla nije podržan: .' + ext, 3500);
+    if (ext === 'doc' || ext === 'ppt') toast(t('oldFormat', { ext }), 4000);
+    else toast(t('unsupportedType', { ext }), 3500);
   } catch (e) {
     console.error(e);
-    toast('Fajl se ne može otvoriti: ' + (e as Error).message, 4000);
+    toast(t('cannotOpen', { msg: (e as Error).message === 'INVALID_PPTX' ? t('invalidPptx') : (e as Error).message }), 4000);
   }
 }
 
 async function home() {
   document.title = 'DocsStudio';
-  const list = h('div', { class: 'recent-list' }, h('p', { class: 'muted' }, 'Učitavam…'));
+  const list = h('div', { class: 'recent-list' }, h('p', { class: 'muted' }, t('loading')));
   const openBtn = h('button', { class: 'btn primary big', 'data-testid': 'open-file', onclick: async () => {
     const files = await pickFile('.pdf,.docx,.xlsx,.xls,.csv,.ods,.pptx,application/pdf');
     if (files[0]) await importFile(files[0]);
-  } }, '📂 Otvori fajl');
+  } }, t('openFile'));
   const isIos = /iPhone|iPad|iPod/.test(navigator.userAgent);
   const standalone = matchMedia('(display-mode: standalone)').matches || (navigator as any).standalone;
   const page = h('div', { class: 'home' },
-    h('header', { class: 'home-head' }, h('div', { class: 'logo' }, 'D'), h('div', {}, h('h1', {}, 'DocsStudio'), h('p', { class: 'muted' }, 'Tvoji dokumenti ostaju na ovom uređaju.'))),
+    h('header', { class: 'home-head' }, h('div', { class: 'logo' }, 'D'), h('div', {}, h('h1', {}, 'DocsStudio'), h('p', { class: 'muted' }, t('tagline'))), langSwitch()),
     openBtn,
-    h('h2', { class: 'section' }, 'Novi dokument'),
+    h('h2', { class: 'section' }, t('newDocument')),
     h('div', { class: 'new-grid' },
-      (['docx', 'xlsx', 'pptx', 'pdf'] as DocType[]).map(t => h('button', { class: 'new-card', 'data-testid': 'new-' + t, onclick: () => newOf(t) }, badge(t),
-        h('span', {}, t === 'docx' ? 'Word dokument' : t === 'xlsx' ? 'Excel tabela' : t === 'pptx' ? 'Prezentacija' : 'Prazan PDF')))),
-    h('h2', { class: 'section' }, 'Nedavni fajlovi'),
+      (['docx', 'xlsx', 'pptx', 'pdf'] as DocType[]).map(ty => h('button', { class: 'new-card', 'data-testid': 'new-' + ty, onclick: () => newOf(ty) }, badge(ty),
+        h('span', {}, ty === 'docx' ? t('wordDoc') : ty === 'xlsx' ? t('excelSheet') : ty === 'pptx' ? t('presentation') : t('blankPdf'))))),
+    h('h2', { class: 'section' }, t('recentFiles')),
     list,
-    isIos && !standalone ? h('div', { class: 'hint' }, h('strong', {}, 'Instaliraj na iPhone: '), 'u Safariju dodirni ', h('b', {}, 'Podijeli'), ' (kvadrat sa strelicom), pa ', h('b', {}, 'Dodaj na početni ekran'), '. Nakon toga radi i bez interneta.') : null,
-    h('p', { class: 'foot muted' }, 'DocsStudio Web 1.0 · radi offline · ništa se ne šalje na server'));
+    isIos && !standalone ? h('div', { class: 'hint' }, h('strong', {}, t('installHintTitle')), t('installHint1'), h('b', {}, t('installHintShare')), t('installHint2'), h('b', {}, t('installHintAdd')), t('installHint3')) : null,
+    h('p', { class: 'foot muted' }, t('footer', { v: APP_VERSION })));
   app.replaceChildren(page);
   const recent = await listRecent();
   list.replaceChildren(...(recent.length ? recent.map(m => h('div', { class: 'recent' },
     h('button', { class: 'recent-open', onclick: () => { location.hash = '#/edit/' + m.id; } }, badge(m.type),
-      h('span', { class: 'recent-text' }, h('strong', {}, m.name), h('small', {}, TYPE_INFO[m.type].label + ' · ' + new Date(m.updated).toLocaleString('sr-Latn', { dateStyle: 'medium', timeStyle: 'short' }) + (m.size ? ' · ' + fmtSize(m.size) : '')))),
-    h('button', { class: 'icon-btn', 'aria-label': 'Preimenuj', onclick: async () => { const n = await ask('Preimenuj', { value: m.name }); if (n) { await renameDoc(m.id, n.trim()); home(); } } }, '✎'),
-    h('button', { class: 'icon-btn', 'aria-label': 'Obriši', onclick: async () => { if (await confirmBox('Obriši fajl', 'Obrisati "' + m.name + '" iz DocsStudio? Fajl će nestati sa ovog uređaja.')) { await deleteDoc(m.id); home(); } } }, '🗑')))
-    : [h('p', { class: 'muted empty' }, 'Još nema fajlova. Otvori fajl iz aplikacije Fajlovi ili napravi novi.')]));
+      h('span', { class: 'recent-text' }, h('strong', {}, m.name), h('small', {}, TYPE_INFO[m.type].label + ' · ' + new Date(m.updated).toLocaleString(locale(), { dateStyle: 'medium', timeStyle: 'short' }) + (m.size ? ' · ' + fmtSize(m.size) : '')))),
+    h('button', { class: 'icon-btn', 'aria-label': t('rename'), onclick: async () => { const n = await ask(t('rename'), { value: m.name }); if (n) { await renameDoc(m.id, n.trim()); home(); } } }, '✎'),
+    h('button', { class: 'icon-btn', 'aria-label': t('delete'), onclick: async () => { if (await confirmBox(t('deleteFileTitle'), t('deleteFileText', { name: m.name }))) { await deleteDoc(m.id); home(); } } }, '🗑')))
+    : [h('p', { class: 'muted empty' }, t('noFiles'))]));
 }
 
 async function openEditor(id: string) {
   const meta = await getMeta(id);
-  if (!meta) { toast('Fajl nije pronađen'); location.hash = '#/'; return; }
+  if (!meta) { toast(t('fileNotFound')); location.hash = '#/'; return; }
   const state = await getData(id);
-  app.replaceChildren(h('div', { class: 'loading' }, 'Otvaram…'));
+  app.replaceChildren(h('div', { class: 'loading' }, t('opening')));
   const { mount } = await loaders[meta.type]();
   document.title = meta.name + ' · DocsStudio';
   const root = h('div', { class: 'editor editor-' + meta.type });
   app.replaceChildren(root);
   const api: EditorApi = {
     meta,
-    persist: async (s) => { try { await saveDoc(meta, s); } catch (e) { console.error(e); toast('Čuvanje nije uspjelo: ' + (e as Error).message); } },
+    persist: async (s) => { try { await saveDoc(meta, s); } catch (e) { console.error(e); toast(t('saveFailed', { msg: (e as Error).message })); } },
     rename: async (n) => { meta.name = n; document.title = n + ' · DocsStudio'; await renameDoc(meta.id, n); },
     back: () => { location.hash = '#/'; },
   };
@@ -128,6 +137,7 @@ async function route() {
   else await home();
 }
 window.addEventListener('hashchange', route);
+onLangChange(() => { route(); });
 route();
 requestPersistence();
 
@@ -138,10 +148,17 @@ window.addEventListener('drop', e => { e.preventDefault(); const f = e.dataTrans
 // Service worker (offline)
 if ('serviceWorker' in navigator && import.meta.env.PROD) {
   import('virtual:pwa-register').then(({ registerSW }) => {
-    const update = registerSW({
-      onNeedRefresh() { toast('Nova verzija je spremna, osvježavam…'); setTimeout(() => update(true), 1200); },
-      onOfflineReady() { toast('DocsStudio sada radi i bez interneta ✓'); },
+    let reg: ServiceWorkerRegistration | undefined;
+    registerSW({
+      immediate: true,
+      onRegisteredSW(_url, r) {
+        reg = r;
+        if (r) setInterval(() => r.update().catch(() => { /* offline */ }), 60 * 60 * 1000);
+      },
+      onOfflineReady() { toast(t('offlineReady')); },
     });
+    // Check for a new version whenever the app comes back to the foreground (reopening an installed PWA).
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') reg?.update().catch(() => { /* */ }); });
   }).catch(() => { /* */ });
 }
 

@@ -3,7 +3,7 @@ import { Engine, SheetInput, parseAddr, addr, isError, displayValue, parseLitera
 
 export interface SheetModel extends SheetInput { colWidths?: Record<number, number> }
 
-export function newWorkbook(): SheetModel[] { return [{ name: 'List1', cells: {} }]; }
+export function newWorkbook(prefix = 'List'): SheetModel[] { return [{ name: prefix + '1', cells: {} }]; }
 
 export function fromXlsx(data: ArrayBuffer | Uint8Array, isCsv = false): SheetModel[] {
   const wb = isCsv
@@ -30,7 +30,7 @@ export function fromXlsx(data: ArrayBuffer | Uint8Array, isCsv = false): SheetMo
     (ws['!cols'] || []).forEach((col, i) => { if (col && (col.wpx || col.wch)) colWidths[i] = col.wpx ?? Math.round((col.wch ?? 10) * 7 + 10); });
     out.push({ name, cells, colWidths });
   }
-  return out.length ? out : newWorkbook();
+  return out.length ? out : [{ name: 'Sheet1', cells: {} }];
 }
 
 export function usedRange(cells: Record<string, string>): { maxC: number; maxR: number } {

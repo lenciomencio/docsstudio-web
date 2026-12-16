@@ -1,6 +1,7 @@
 // PDF save pipeline: forms, page ops (order/rotate/delete/merge), annotations, signatures.
 import { PDFDocument, rgb, degrees, LineCapStyle, PDFFont, PDFTextField, PDFCheckBox, PDFDropdown, PDFRadioGroup, PDFOptionList, PDFPage } from 'pdf-lib';
 import fontkit from '@pdf-lib/fontkit';
+import { hasRTL, embedRtlFont, drawRtlText, RtlFont } from './rtltext';
 
 export interface PageRef { src: number; index: number; rot: number } // rot = extra rotation (deg, cw) added by user
 export type Annot =
@@ -61,7 +62,7 @@ export function rotateAnnots(annots: Annot[], dw: number, dh: number, dir: 90 | 
   });
 }
 
-export interface SaveInput { srcs: Uint8Array[]; pages: PageRef[]; annots: Record<string, Annot[]>; pageKeys: string[]; fieldValues: Record<string, string | boolean>; flatten?: boolean; font?: Uint8Array }
+export interface SaveInput { srcs: Uint8Array[]; pages: PageRef[]; annots: Record<string, Annot[]>; pageKeys: string[]; fieldValues: Record<string, string | boolean>; flatten?: boolean; font?: Uint8Array; rtlFont?: Uint8Array }
 
 export async function savePdf(inp: SaveInput): Promise<Uint8Array> {
   const docs: PDFDocument[] = [];
@@ -74,7 +75,9 @@ export async function savePdf(inp: SaveInput): Promise<Uint8Array> {
     let form;
     try { form = doc.getForm(); } catch { continue; }
     let font: PDFFont | undefined;
-    if (inp.font) { doc.registerFontkit(fontkit); font = await doc.embedFont(inp.font, { subset: false }); }
+    const wantsRtl = !!inp.rtlFont && entries.some(([, v]) => typeof v === 'string' && hasRTL(v));
+    if (wantsRtl) { font = (await embedRtlFont(doc, inp.rtlFont!)).pdf; }
+    else if (inp.font) { doc.registerFontkit(fontkit); font = await doc.embedFont(inp.font, { subset: false }); }
     for (const [k, v] of entries) {
       const name = k.slice(k.indexOf(':') + 1);
       try {
@@ -115,6 +118,8 @@ export async function savePdf(inp: SaveInput): Promise<Uint8Array> {
   }
   // 2. rotation + annotations
   let annotFont: PDFFont | undefined;
+  let rtl: RtlFont | undefined;
+  const rtlFor = async () => { if (!rtl && inp.rtlFont) rtl = await embedRtlFont(out, inp.rtlFont); return rtl; };
   for (let i = 0; i < inp.pages.length; i++) {
     const page = outPages[i];
     const ref = inp.pages[i];
@@ -150,10 +155,14 @@ export async function savePdf(inp: SaveInput): Promise<Uint8Array> {
           if (inp.font) { out.registerFontkit(fontkit); annotFont = await out.embedFont(inp.font, { subset: true }); }
           else { const { StandardFonts } = await import('pdf-lib'); annotFont = await out.embedFont(StandardFonts.Helvetica); }
         }
-        a.text.split('\n').forEach((line, li) => {
+        const lines = a.text.split('\n');
+        for (let li = 0; li < lines.length; li++) {
+          const line = lines[li];
           const [x, y] = map(a.x, a.y + a.size * (0.8 + li * 1.2));
-          try { page.drawText(line, { x, y, size: a.size, font: annotFont, color: hexToRgb(a.color), rotate: degrees(R) }); } catch (e) { console.warn(e); }
-        });
+          const rf = hasRTL(line) ? await rtlFor() : undefined;
+          if (rf) { try { drawRtlText(page, line, { x, y, size: a.size, font: rf, color: hexToRgb(a.color), rotate: R }); } catch (e) { console.warn(e); } }
+          else try { page.drawText(line, { x, y, size: a.size, font: annotFont, color: hexToRgb(a.color), rotate: degrees(R) }); } catch (e) { console.warn(e); }
+        }
       } else if (a.kind === 'image') {
         const { bytes, mime } = dataUrlBytes(a.src);
         const img = mime === 'image/jpeg' ? await out.embedJpg(bytes) : await out.embedPng(bytes);

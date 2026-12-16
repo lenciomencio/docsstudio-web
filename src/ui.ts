@@ -1,3 +1,4 @@
+import { t, getLang } from './i18n';
 type Child = Node | string | number | null | undefined | false | Child[];
 export function h<K extends keyof HTMLElementTagNameMap>(tag: K, props: Record<string, any> = {}, ...children: Child[]): HTMLElementTagNameMap[K] {
   const el = document.createElement(tag);
@@ -38,7 +39,7 @@ export function toast(msg: string, ms = 2200) {
 export function modal(title: string, body: Child, opts: { wide?: boolean; onClose?: () => void } = {}) {
   const close = () => { wrap.remove(); opts.onClose?.(); };
   const panel = h('div', { class: 'modal' + (opts.wide ? ' wide' : ''), role: 'dialog', 'aria-label': title },
-    h('div', { class: 'modal-head' }, h('h2', {}, title), h('button', { class: 'icon-btn', 'aria-label': 'Zatvori', onclick: close }, '✕')),
+    h('div', { class: 'modal-head' }, h('h2', {}, title), h('button', { class: 'icon-btn', 'aria-label': t('close'), onclick: close }, '✕')),
     h('div', { class: 'modal-body' }, body));
   const wrap = h('div', { class: 'backdrop', onclick: (e: Event) => { if (e.target === wrap) close(); } }, panel);
   document.body.appendChild(wrap);
@@ -52,21 +53,22 @@ export function ask(title: string, opts: { value?: string; multiline?: boolean; 
       ? h('textarea', { class: 'input', rows: 4, placeholder: opts.placeholder ?? '' }) as HTMLTextAreaElement
       : h('input', { class: 'input', type: 'text', placeholder: opts.placeholder ?? '' }) as HTMLInputElement;
     input.value = opts.value ?? '';
+    input.dir = 'auto';
     const finish = (v: string | null) => { if (done) return; done = true; m.close(); resolve(v); };
     const m = modal(title, h('form', { class: 'stack', onsubmit: (e: Event) => { e.preventDefault(); finish(input.value); } },
       input,
-      h('div', { class: 'row end' }, h('button', { type: 'button', class: 'btn', onclick: () => finish(null) }, 'Otkaži'), h('button', { type: 'submit', class: 'btn primary' }, opts.ok ?? 'U redu'))),
+      h('div', { class: 'row end' }, h('button', { type: 'button', class: 'btn', onclick: () => finish(null) }, t('cancel')), h('button', { type: 'submit', class: 'btn primary' }, opts.ok ?? t('ok')))),
       { onClose: () => { if (!done) { done = true; resolve(null); } } });
     setTimeout(() => input.focus(), 50);
   });
 }
 
-export function confirmBox(title: string, text: string, ok = 'Obriši'): Promise<boolean> {
+export function confirmBox(title: string, text: string, ok = t('delete')): Promise<boolean> {
   return new Promise(resolve => {
     let done = false;
     const finish = (v: boolean) => { if (done) return; done = true; m.close(); resolve(v); };
     const m = modal(title, h('div', { class: 'stack' }, h('p', {}, text),
-      h('div', { class: 'row end' }, h('button', { class: 'btn', onclick: () => finish(false) }, 'Otkaži'), h('button', { class: 'btn danger', onclick: () => finish(true) }, ok))),
+      h('div', { class: 'row end' }, h('button', { class: 'btn', onclick: () => finish(false) }, t('cancel')), h('button', { class: 'btn danger', onclick: () => finish(true) }, ok))),
       { onClose: () => { if (!done) { done = true; resolve(false); } } });
   });
 }
@@ -97,7 +99,7 @@ export function debounce<A extends any[]>(fn: (...a: A) => void, ms: number) {
   return d;
 }
 
-export const fmtSize = (n: number) => n > 1e6 ? (n / 1e6).toFixed(1).replace('.', ',') + ' MB' : Math.max(1, Math.round(n / 1e3)) + ' KB';
+export const fmtSize = (n: number) => n > 1e6 ? (n / 1e6).toFixed(1).replace('.', getLang() === 'sr' ? ',' : '.') + ' MB' : Math.max(1, Math.round(n / 1e3)) + ' KB';
 
 export function readAsDataURL(f: Blob): Promise<string> {
   return new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result as string); r.onerror = () => rej(r.error); r.readAsDataURL(f); });
@@ -115,5 +117,5 @@ export async function loadImageScaled(src: string, maxPx = 1600): Promise<{ url:
   return { url: c.toDataURL(isPng ? 'image/png' : 'image/jpeg', 0.88), w, h: hh };
 }
 export function loadImg(src: string): Promise<HTMLImageElement> {
-  return new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = () => rej(new Error('Slika se ne može učitati')); i.src = src; });
+  return new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = () => rej(new Error(t('imageLoadFailed'))); i.src = src; });
 }

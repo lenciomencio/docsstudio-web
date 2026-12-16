@@ -1,4 +1,5 @@
 import mammoth from 'mammoth';
+import { t } from '../i18n';
 import { h, debounce, pickFile, readAsDataURL, loadImageScaled, loadImg, toast } from '../ui';
 import { topbar, tb } from './common';
 import { exportFile } from '../share';
@@ -106,11 +107,11 @@ export async function domToBlocks(root: HTMLElement): Promise<Block[]> {
 }
 
 export function mount(root: HTMLElement, state: { html: string }, api: EditorApi) {
-  const page = h('div', { class: 'doc-page', contenteditable: 'true', spellcheck: 'true', 'data-testid': 'doc-editor', html: state.html || '<p><br></p>' });
+  const page = h('div', { class: 'doc-page', contenteditable: 'true', spellcheck: 'true', 'data-testid': 'doc-editor', dir: 'auto', html: state.html || '<p><br></p>' });
   const status = h('div', { class: 'status' }, '');
-  const save = debounce(() => { state.html = page.innerHTML; api.persist(state); status.textContent = 'Sačuvano · ' + wordCount() + ' riječi'; }, 600);
+  const save = debounce(() => { state.html = page.innerHTML; api.persist(state); status.textContent = t('savedWords', { n: wordCount() }); }, 600);
   const wordCount = () => (page.innerText.match(/\S+/g) || []).length;
-  page.addEventListener('input', () => { status.textContent = 'Čuvam…'; save(); });
+  page.addEventListener('input', () => { status.textContent = t('saving'); save(); });
   try { document.execCommand('defaultParagraphSeparator', false, 'p'); } catch { /* */ }
 
   let range: Range | null = null;
@@ -125,12 +126,12 @@ export function mount(root: HTMLElement, state: { html: string }, api: EditorApi
   const btns: Record<string, HTMLElement> = {};
   const mk = (key: string, label: string, title: string, fn: () => void, style: Record<string, string> = {}) => (btns[key] = tb(label, title, fn, { style }));
   const toolbar = h('div', { class: 'toolbar', role: 'toolbar' },
-    mk('undo', '↶', 'Poništi', cmd('undo')), mk('redo', '↷', 'Ponovi', cmd('redo')), h('span', { class: 'sep' }),
-    mk('bold', 'B', 'Podebljano', cmd('bold'), { fontWeight: '800' }), mk('italic', 'I', 'Kurziv', cmd('italic'), { fontStyle: 'italic', fontFamily: 'Georgia, serif' }), mk('underline', 'U', 'Podvučeno', cmd('underline'), { textDecoration: 'underline' }), h('span', { class: 'sep' }),
-    mk('p', '¶', 'Običan tekst', cmd('formatBlock', '<p>')), mk('h1', 'H1', 'Naslov 1', cmd('formatBlock', '<h1>')), mk('h2', 'H2', 'Naslov 2', cmd('formatBlock', '<h2>')), mk('h3', 'H3', 'Naslov 3', cmd('formatBlock', '<h3>')), h('span', { class: 'sep' }),
-    mk('ul', '• ≡', 'Lista', cmd('insertUnorderedList')), mk('ol', '1. ≡', 'Numerisana lista', cmd('insertOrderedList')), h('span', { class: 'sep' }),
-    mk('left', '⬅︎', 'Lijevo', cmd('justifyLeft')), mk('center', '↔︎', 'Centrirano', cmd('justifyCenter')), mk('right', '➡︎', 'Desno', cmd('justifyRight')), mk('justify', '☰', 'Obostrano', cmd('justifyFull')), h('span', { class: 'sep' }),
-    tb('🖼', 'Ubaci sliku', async () => {
+    mk('undo', '↶', t('undo'), cmd('undo')), mk('redo', '↷', t('redo'), cmd('redo')), h('span', { class: 'sep' }),
+    mk('bold', 'B', t('bold'), cmd('bold'), { fontWeight: '800' }), mk('italic', 'I', t('italic'), cmd('italic'), { fontStyle: 'italic', fontFamily: 'Georgia, serif' }), mk('underline', 'U', t('underline'), cmd('underline'), { textDecoration: 'underline' }), h('span', { class: 'sep' }),
+    mk('p', '¶', t('normalText'), cmd('formatBlock', '<p>')), mk('h1', 'H1', t('heading1'), cmd('formatBlock', '<h1>')), mk('h2', 'H2', t('heading2'), cmd('formatBlock', '<h2>')), mk('h3', 'H3', t('heading3'), cmd('formatBlock', '<h3>')), h('span', { class: 'sep' }),
+    mk('ul', '• ≡', t('bulletList'), cmd('insertUnorderedList')), mk('ol', '1. ≡', t('numberedList'), cmd('insertOrderedList')), h('span', { class: 'sep' }),
+    mk('left', '⬅︎', t('alignLeft'), cmd('justifyLeft')), mk('center', '↔︎', t('alignCenter'), cmd('justifyCenter')), mk('right', '➡︎', t('alignRight'), cmd('justifyRight')), mk('justify', '☰', t('alignJustify'), cmd('justifyFull')), h('span', { class: 'sep' }),
+    tb('🖼', t('insertImage'), async () => {
       const saved = range;
       const [f] = await pickFile('image/*');
       if (!f) return;
@@ -139,7 +140,7 @@ export function mount(root: HTMLElement, state: { html: string }, api: EditorApi
       document.execCommand('insertHTML', false, '<img src="' + url + '" alt="">');
       save();
     }),
-    tb('▦', 'Ubaci tabelu', () => { restore(); document.execCommand('insertHTML', false, '<table><tr><td>&nbsp;</td><td>&nbsp;</td></tr><tr><td>&nbsp;</td><td>&nbsp;</td></tr></table><p><br></p>'); save(); }),
+    tb('▦', t('insertTable'), () => { restore(); document.execCommand('insertHTML', false, '<table><tr><td>&nbsp;</td><td>&nbsp;</td></tr><tr><td>&nbsp;</td><td>&nbsp;</td></tr></table><p><br></p>'); save(); }),
   );
   const refresh = () => {
     const q = (c: string) => { try { return document.queryCommandState(c); } catch { return false; } };
@@ -164,7 +165,7 @@ export function mount(root: HTMLElement, state: { html: string }, api: EditorApi
   const exportBtn = h('button', { class: 'btn primary', 'data-testid': 'export', style: { minHeight: '38px', padding: '0 12px' }, onclick: async () => {
     save.flush();
     const { choose } = await import('../ui');
-    const fmt = await choose('Sačuvaj / Podijeli', [{ value: 'docx', label: 'Word (.docx)', hint: 'Za Word, Pages, Google Docs' }, { value: 'pdf', label: 'PDF', hint: 'Za slanje i štampu' }]);
+    const fmt = await choose(t('saveShare'), [{ value: 'docx', label: 'Word (.docx)', hint: t('exportDocxHint') }, { value: 'pdf', label: 'PDF', hint: t('exportPdfHint') }]);
     if (!fmt) return;
     exportFile(api.meta.name, fmt, async () => {
       const blocks = await domToBlocks(page);
@@ -173,9 +174,9 @@ export function mount(root: HTMLElement, state: { html: string }, api: EditorApi
       const { loadFonts } = await import('../fonts');
       return m.blocksToPdf(blocks, await loadFonts());
     });
-  } }, 'Sačuvaj');
+  } }, t('saveExport'));
   root.append(topbar(api, [exportBtn]), toolbar, h('div', { class: 'doc-scroll' }, page), status);
-  status.textContent = wordCount() + ' riječi · čuva se automatski';
+  status.textContent = t('wordsAuto', { n: wordCount() });
   if (!state.html || state.html.length < 80) setTimeout(() => { page.focus(); }, 100);
   void toast;
   return () => { save.flush(); document.removeEventListener('selectionchange', onSel); };

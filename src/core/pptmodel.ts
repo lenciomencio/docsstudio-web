@@ -1,4 +1,5 @@
 import PptxGenJS from 'pptxgenjs';
+import { hasRTL, firstStrongDir } from './rtltext';
 import JSZip from 'jszip';
 import { DOMParser } from '@xmldom/xmldom';
 
@@ -13,18 +14,20 @@ export interface Pres { w: number; h: number; slides: PSlide[] }
 
 export const uid = () => Math.random().toString(36).slice(2, 10);
 
-export function newSlide(w = 10, h = 5.625, layout: 'title' | 'content' | 'blank' = 'content'): PSlide {
+export interface SlideLabels { title: string; subtitle: string; heading: string; body: string }
+const SR_LABELS: SlideLabels = { title: 'Naslov prezentacije', subtitle: 'Podnaslov', heading: 'Naslov slajda', body: 'Tekst' };
+export function newSlide(w = 10, h = 5.625, layout: 'title' | 'content' | 'blank' = 'content', L: SlideLabels = SR_LABELS): PSlide {
   const els: PElement[] = [];
   if (layout === 'title') {
-    els.push({ id: uid(), type: 'text', role: 'title', x: 0.6, y: h * 0.32, w: w - 1.2, h: 1.1, text: 'Naslov prezentacije', fontSize: 40, bold: true, color: '#1f2937', align: 'center' });
-    els.push({ id: uid(), type: 'text', role: 'body', x: 1, y: h * 0.32 + 1.2, w: w - 2, h: 0.7, text: 'Podnaslov', fontSize: 20, color: '#4b5563', align: 'center' });
+    els.push({ id: uid(), type: 'text', role: 'title', x: 0.6, y: h * 0.32, w: w - 1.2, h: 1.1, text: L.title, fontSize: 40, bold: true, color: '#1f2937', align: 'center' });
+    els.push({ id: uid(), type: 'text', role: 'body', x: 1, y: h * 0.32 + 1.2, w: w - 2, h: 0.7, text: L.subtitle, fontSize: 20, color: '#4b5563', align: 'center' });
   } else if (layout === 'content') {
-    els.push({ id: uid(), type: 'text', role: 'title', x: 0.5, y: 0.3, w: w - 1, h: 0.9, text: 'Naslov slajda', fontSize: 32, bold: true, color: '#1f2937', align: 'left' });
-    els.push({ id: uid(), type: 'text', role: 'body', x: 0.5, y: 1.35, w: w - 1, h: h - 1.75, text: 'Tekst', fontSize: 20, color: '#374151', align: 'left' });
+    els.push({ id: uid(), type: 'text', role: 'title', x: 0.5, y: 0.3, w: w - 1, h: 0.9, text: L.heading, fontSize: 32, bold: true, color: '#1f2937', align: 'left' });
+    els.push({ id: uid(), type: 'text', role: 'body', x: 0.5, y: 1.35, w: w - 1, h: h - 1.75, text: L.body, fontSize: 20, color: '#374151', align: 'left' });
   }
   return { id: uid(), bg: '#ffffff', elements: els };
 }
-export function newPres(): Pres { return { w: 10, h: 5.625, slides: [newSlide(10, 5.625, 'title')] }; }
+export function newPres(L: SlideLabels = SR_LABELS): Pres { return { w: 10, h: 5.625, slides: [newSlide(10, 5.625, 'title', L)] }; }
 
 const hex = (c?: string) => (c || '#000000').replace('#', '').toUpperCase();
 
@@ -38,7 +41,7 @@ export async function presToPptx(p: Pres): Promise<Uint8Array> {
     slide.background = { color: hex(s.bg) };
     for (const e of s.elements) {
       if (e.type === 'text') {
-        slide.addText(e.text ?? '', { x: e.x, y: e.y, w: e.w, h: e.h, fontSize: e.fontSize ?? 18, bold: !!e.bold, italic: !!e.italic, color: hex(e.color), align: e.align ?? 'left', valign: 'top', fontFace: 'Arial', margin: 4, fit: 'none' });
+        slide.addText(e.text ?? '', { x: e.x, y: e.y, w: e.w, h: e.h, fontSize: e.fontSize ?? 18, bold: !!e.bold, italic: !!e.italic, color: hex(e.color), align: e.align ?? 'left', valign: 'top', fontFace: 'Arial', rtlMode: firstStrongDir(e.text ?? '') === 'rtl' || undefined, margin: 4, fit: 'none' });
       } else if (e.type === 'image' && e.src) {
         slide.addImage({ data: e.src, x: e.x, y: e.y, w: e.w, h: e.h });
       }
@@ -104,7 +107,7 @@ export async function pptxToPres(data: ArrayBuffer | Uint8Array): Promise<Pres> 
   const zip = await JSZip.loadAsync(data);
   const read = async (p: string) => zip.file(p)?.async('string');
   const presXml = await read('ppt/presentation.xml');
-  if (!presXml) throw new Error('Nije ispravan .pptx fajl');
+  if (!presXml) throw new Error('INVALID_PPTX');
   const pres = new DOMParser().parseFromString(presXml, 'text/xml');
   const sz = descendants(pres, 'sldSz')[0];
   const W = sz ? +sz.getAttribute('cx') / EMU : 10, H = sz ? +sz.getAttribute('cy') / EMU : 5.625;

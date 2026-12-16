@@ -1,3 +1,4 @@
+import { t } from '../i18n';
 import { h, debounce, ask, confirmBox, choose, toast } from '../ui';
 import { topbar, tb } from './common';
 import { exportFile } from '../share';
@@ -19,8 +20,8 @@ export function mount(root: HTMLElement, state: State, api: EditorApi) {
   const snapshot = () => { undoStack.push(JSON.stringify(state.sheets)); if (undoStack.length > 60) undoStack.shift(); };
 
   const nameBox = h('div', { class: 'fx-name', 'data-testid': 'cell-name' }, 'A1');
-  const fx = h('input', { class: 'fx-input', 'data-testid': 'fx', placeholder: 'Vrijednost ili =SUM(A1:A5)', autocapitalize: 'off', autocomplete: 'off', autocorrect: 'off', spellcheck: false, enterkeyhint: 'enter' }) as HTMLInputElement;
-  const okBtn = h('button', { class: 'icon-btn', 'aria-label': 'Potvrdi', onclick: () => commit(1) }, '✓');
+  const fx = h('input', { class: 'fx-input', 'data-testid': 'fx', placeholder: t('fxPlaceholder'), autocapitalize: 'off', autocomplete: 'off', autocorrect: 'off', spellcheck: false, enterkeyhint: 'enter', dir: 'auto' }) as HTMLInputElement;
+  const okBtn = h('button', { class: 'icon-btn', 'aria-label': t('confirm'), onclick: () => commit(1) }, '✓');
   const gridWrap = h('div', { class: 'grid-scroll', 'data-testid': 'grid' });
   const tabs = h('div', { class: 'sheet-tabs' });
   let tds: HTMLTableCellElement[][] = [];
@@ -42,7 +43,7 @@ export function mount(root: HTMLElement, state: State, api: EditorApi) {
       rowHeads.push(rh);
       const row: HTMLTableCellElement[] = [];
       const tr = h('tr', {}, rh);
-      for (let c = 0; c < nCols; c++) { const td = h('td', { 'data-c': c, 'data-r': r }); row.push(td); tr.appendChild(td); }
+      for (let c = 0; c < nCols; c++) { const td = h('td', { 'data-c': c, 'data-r': r, dir: 'auto' }); row.push(td); tr.appendChild(td); }
       tds.push(row); tbody.appendChild(tr);
     }
     const table = h('table', { class: 'grid', style: { width: (40 + Array.from({ length: nCols }, (_, c) => widths[c] ?? 88).reduce((a, b) => a + b, 0)) + 'px' } }, colgroup, thead, tbody);
@@ -129,7 +130,7 @@ export function mount(root: HTMLElement, state: State, api: EditorApi) {
 
   function undo() {
     const s = undoStack.pop();
-    if (!s) { toast('Nema šta poništiti'); return; }
+    if (!s) { toast(t('nothingToUndo')); return; }
     state.sheets.splice(0, state.sheets.length, ...JSON.parse(s));
     state.active = Math.min(state.active, state.sheets.length - 1);
     buildGrid(); renderTabs(); save();
@@ -152,26 +153,26 @@ export function mount(root: HTMLElement, state: State, api: EditorApi) {
     fx.value = '=SUM()'; startEdit(); fx.setSelectionRange(5, 5);
   };
   const toolbar = h('div', { class: 'toolbar' },
-    tb('↶', 'Poništi', undo),
-    tb('Σ', 'Zbir (SUM)', autoSum, { 'data-testid': 'autosum' }),
-    tb('fx', 'Funkcije', async () => {
-      const f = await choose('Ubaci funkciju', [
-        { value: 'SUM', label: 'SUM', hint: 'Zbir: =SUM(A1:A5)' }, { value: 'AVERAGE', label: 'AVERAGE', hint: 'Prosjek: =AVERAGE(A1:A5)' },
-        { value: 'MIN', label: 'MIN', hint: 'Najmanja vrijednost' }, { value: 'MAX', label: 'MAX', hint: 'Najveća vrijednost' },
-        { value: 'COUNT', label: 'COUNT', hint: 'Broj ćelija sa brojem' }, { value: 'IF', label: 'IF', hint: '=IF(A1>100;"Da";"Ne")' }, { value: 'ROUND', label: 'ROUND', hint: '=ROUND(A1;2)' }]);
+    tb('↶', t('undo'), undo),
+    tb('Σ', t('autoSum'), autoSum, { 'data-testid': 'autosum' }),
+    tb('fx', t('functions'), async () => {
+      const f = await choose(t('insertFunction'), [
+        { value: 'SUM', label: 'SUM', hint: t('fnSumHint') }, { value: 'AVERAGE', label: 'AVERAGE', hint: t('fnAvgHint') },
+        { value: 'MIN', label: 'MIN', hint: t('fnMinHint') }, { value: 'MAX', label: 'MAX', hint: t('fnMaxHint') },
+        { value: 'COUNT', label: 'COUNT', hint: t('fnCountHint') }, { value: 'IF', label: 'IF', hint: '=IF(A1>100;"Da";"Ne")' }, { value: 'ROUND', label: 'ROUND', hint: '=ROUND(A1;2)' }]);
       if (f) { fx.value = '=' + f + '()'; startEdit(); fx.setSelectionRange(f.length + 2, f.length + 2); }
     }),
     h('span', { class: 'sep' }),
-    tb('+ Red', 'Ubaci red iznad', () => rowsCols('addRow'), { 'data-testid': 'add-row' }), tb('− Red', 'Obriši red', () => rowsCols('delRow'), { 'data-testid': 'del-row' }),
-    tb('+ Kolona', 'Ubaci kolonu lijevo', () => rowsCols('addCol'), { 'data-testid': 'add-col' }), tb('− Kolona', 'Obriši kolonu', () => rowsCols('delCol')),
+    tb(t('addRow'), t('insertRowAbove'), () => rowsCols('addRow'), { 'data-testid': 'add-row' }), tb(t('delRow'), t('deleteRow'), () => rowsCols('delRow'), { 'data-testid': 'del-row' }),
+    tb(t('addCol'), t('insertColLeft'), () => rowsCols('addCol'), { 'data-testid': 'add-col' }), tb(t('delCol'), t('deleteCol'), () => rowsCols('delCol')),
     h('span', { class: 'sep' }),
-    tb('↔ Širina', 'Širina kolone', async () => {
+    tb(t('colWidthBtn'), t('colWidth'), async () => {
       const cur = sheet().colWidths?.[sel.c] ?? 88;
-      const v = await ask('Širina kolone ' + indexToCol(sel.c) + ' (px)', { value: String(cur) });
+      const v = await ask(t('colWidthAsk', { col: indexToCol(sel.c) }), { value: String(cur) });
       const n = v ? parseInt(v, 10) : NaN;
       if (n >= 30 && n <= 600) { sheet().colWidths = { ...(sheet().colWidths ?? {}), [sel.c]: n }; buildGrid(); save(); }
     }),
-    tb('⌫', 'Isprazni ćeliju', () => { fx.value = ''; commit(0); }),
+    tb('⌫', t('clearCell'), () => { fx.value = ''; commit(0); }),
   );
 
   function renderTabs() {
@@ -179,17 +180,17 @@ export function mount(root: HTMLElement, state: State, api: EditorApi) {
       ...state.sheets.map((s, i) => {
         const b = h('button', { class: 'sheet-tab' + (i === state.active ? ' on' : ''), onclick: async () => {
           if (i === state.active) {
-            const act = await choose('List: ' + s.name, [{ value: 'rename', label: 'Preimenuj' }, { value: 'delete', label: 'Obriši list' }]);
+            const act = await choose(t('sheetTitle', { name: s.name }), [{ value: 'rename', label: t('rename') }, { value: 'delete', label: t('deleteSheet') }]);
             if (act === 'rename') {
-              const n = (await ask('Novi naziv lista', { value: s.name }))?.trim();
+              const n = (await ask(t('newSheetName'), { value: s.name }))?.trim();
               if (n && !state.sheets.some(x => x !== s && x.name.toLowerCase() === n.toLowerCase())) {
                 const old = s.name;
                 for (const sh of state.sheets) for (const [k, v] of Object.entries(sh.cells)) if (v.startsWith('=')) sh.cells[k] = v.split(old + '!').join((/^[\p{L}_][\p{L}\p{N}_.]*$/u.test(n) ? n : "'" + n.replace(/'/g, "''") + "'") + '!');
                 s.name = n; renderTabs(); paint(); save();
               }
             } else if (act === 'delete') {
-              if (state.sheets.length === 1) { toast('Tabela mora imati bar jedan list'); return; }
-              if (await confirmBox('Obriši list', 'Obrisati list "' + s.name + '"?')) { snapshot(); state.sheets.splice(i, 1); state.active = Math.max(0, i - 1); buildGrid(); renderTabs(); save(); }
+              if (state.sheets.length === 1) { toast(t('needOneSheet')); return; }
+              if (await confirmBox(t('deleteSheet'), t('deleteSheetText', { name: s.name }))) { snapshot(); state.sheets.splice(i, 1); state.active = Math.max(0, i - 1); buildGrid(); renderTabs(); save(); }
             }
             return;
           }
@@ -198,9 +199,9 @@ export function mount(root: HTMLElement, state: State, api: EditorApi) {
         } }, s.name);
         return b;
       }),
-      h('button', { class: 'sheet-tab', 'aria-label': 'Novi list', 'data-testid': 'add-sheet', onclick: () => {
-        let n = state.sheets.length + 1; while (state.sheets.some(s => s.name === 'List' + n)) n++;
-        state.sheets.push({ name: 'List' + n, cells: {} }); state.active = state.sheets.length - 1; sel = { c: 0, r: 0 }; buildGrid(); renderTabs(); save();
+      h('button', { class: 'sheet-tab', 'aria-label': t('newSheet'), 'data-testid': 'add-sheet', onclick: () => {
+        const pre = t('defSheet'); let n = state.sheets.length + 1; while (state.sheets.some(s => s.name === pre + n)) n++;
+        state.sheets.push({ name: pre + n, cells: {} }); state.active = state.sheets.length - 1; sel = { c: 0, r: 0 }; buildGrid(); renderTabs(); save();
       } }, '+'),
     );
   }
@@ -208,10 +209,10 @@ export function mount(root: HTMLElement, state: State, api: EditorApi) {
   const exportBtn = h('button', { class: 'btn primary', 'data-testid': 'export', style: { minHeight: '38px', padding: '0 12px' }, onclick: async () => {
     if (editing) commit(0);
     save.flush();
-    const fmt = await choose('Sačuvaj / Podijeli', [{ value: 'xlsx', label: 'Excel (.xlsx)', hint: 'Svi listovi, formule ostaju' }, { value: 'csv', label: 'CSV (.csv)', hint: 'Samo aktivni list, izračunate vrijednosti' }]);
+    const fmt = await choose(t('saveShare'), [{ value: 'xlsx', label: 'Excel (.xlsx)', hint: t('exportXlsxHint') }, { value: 'csv', label: 'CSV (.csv)', hint: t('exportCsvHint') }]);
     if (fmt === 'xlsx') exportFile(api.meta.name, 'xlsx', async () => toXlsxBytes(state.sheets));
     if (fmt === 'csv') exportFile(api.meta.name + (state.sheets.length > 1 ? ' - ' + sheet().name : ''), 'csv', async () => new Blob(['\ufeff' + toCsv(sheet(), state.sheets)], { type: 'text/csv;charset=utf-8' }));
-  } }, 'Sačuvaj');
+  } }, t('saveExport'));
 
   root.append(topbar(api, [exportBtn]), h('div', { class: 'fx-bar' }, nameBox, fx, okBtn), toolbar, gridWrap, tabs);
   buildGrid(); renderTabs();
