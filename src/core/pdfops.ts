@@ -1,14 +1,23 @@
 // PDF save pipeline: forms, page ops (order/rotate/delete/merge), annotations, signatures.
-import { PDFDocument, rgb, degrees, LineCapStyle, PDFFont, PDFTextField, PDFCheckBox, PDFDropdown, PDFRadioGroup, PDFOptionList, PDFPage } from 'pdf-lib';
+import { PDFDocument, rgb, degrees, LineCapStyle, BlendMode, PDFFont, PDFTextField, PDFCheckBox, PDFDropdown, PDFRadioGroup, PDFOptionList, PDFPage } from 'pdf-lib';
 import fontkit from '@pdf-lib/fontkit';
 import { hasRTL, embedRtlFont, drawRtlText, RtlFont } from './rtltext';
+
+/** Sticky-note icon size in display points. */
+export const NOTE_SIZE = 22;
 
 export interface PageRef { src: number; index: number; rot: number } // rot = extra rotation (deg, cw) added by user
 export type Annot =
   | { id: string; kind: 'text'; x: number; y: number; size: number; text: string; color: string }
   | { id: string; kind: 'ink'; strokes: [number, number][][]; width: number; color: string }
   | { id: string; kind: 'highlight'; x: number; y: number; w: number; h: number; color: string }
-  | { id: string; kind: 'image'; x: number; y: number; w: number; h: number; src: string };
+  | { id: string; kind: 'image'; x: number; y: number; w: number; h: number; src: string }
+  // text markup made from a text selection; rects are [x, y, w, h] in display points
+  | { id: string; kind: 'markup'; style: 'highlight' | 'underline' | 'strike'; rects: [number, number, number, number][]; color: string; text?: string; comment?: string }
+  | { id: string; kind: 'note'; x: number; y: number; text: string; color: string }
+  // line/arrow run from (x, y) to (x + w, y + h); w/h may be negative
+  | { id: string; kind: 'shape'; shape: 'rect' | 'ellipse' | 'line' | 'arrow'; x: number; y: number; w: number; h: number; color: string; width: number }
+  | { id: string; kind: 'redact'; x: number; y: number; w: number; h: number };
 // Annotation coordinates are in "display points": PDF points of the page as displayed (after rotation), origin top-left.
 export interface FieldInfo { key: string; src: number; name: string; type: 'text' | 'checkbox' | 'dropdown' | 'radio' | 'list' | 'other'; value: string | boolean; options?: string[]; multiline?: boolean }
 
@@ -58,6 +67,9 @@ export function rotateAnnots(annots: Annot[], dw: number, dh: number, dir: 90 | 
   return annots.map(a => {
     if (a.kind === 'ink') return { ...a, strokes: a.strokes.map(s => s.map(([x, y]) => pt(x, y))) };
     if (a.kind === 'text') { const [x, y] = pt(a.x, a.y); return dir === 90 ? { ...a, x: x - a.size, y } : { ...a, x, y: y - a.size }; }
+    if (a.kind === 'markup') return { ...a, rects: a.rects.map(([x, y, w, h]) => { const b = box(x, y, w, h); return [b.x, b.y, b.w, b.h] as [number, number, number, number]; }) };
+    if (a.kind === 'note') { const [x, y] = pt(a.x, a.y); return { ...a, x, y }; }
+    if (a.kind === 'shape' && (a.shape === 'line' || a.shape === 'arrow')) { const [x1, y1] = pt(a.x, a.y), [x2, y2] = pt(a.x + a.w, a.y + a.h); return { ...a, x: x1, y: y1, w: x2 - x1, h: y2 - y1 }; }
     return { ...a, ...box(a.x, a.y, a.w, a.h) };
   });
 }
@@ -163,6 +175,40 @@ export async function savePdf(inp: SaveInput): Promise<Uint8Array> {
           if (rf) { try { drawRtlText(page, line, { x, y, size: a.size, font: rf, color: hexToRgb(a.color), rotate: R }); } catch (e) { console.warn(e); } }
           else try { page.drawText(line, { x, y, size: a.size, font: annotFont, color: hexToRgb(a.color), rotate: degrees(R) }); } catch (e) { console.warn(e); }
         }
+      } else if (a.kind === 'markup') {
+        const c = hexToRgb(a.color);
+        for (const [x, y, w, h] of a.rects) {
+          if (a.style === 'highlight') { const r = rectPdf(map, x, y, w, h); page.drawRectangle({ ...r, color: c, opacity: 0.35, blendMode: BlendMode.Multiply }); }
+          else {
+            const ly = a.style === 'underline' ? y + h * 0.94 : y + h * 0.55;
+            const [x1, y1] = map(x, ly), [x2, y2] = map(x + w, ly);
+            page.drawLine({ start: { x: x1, y: y1 }, end: { x: x2, y: y2 }, thickness: Math.max(0.8, h * 0.07), color: c });
+          }
+        }
+        if (a.comment) {
+          const { addNoteAnnotation } = await import('./pdftools');
+          const [x, y, w] = a.rects[0]; const [px, py] = map(x + w, y);
+          addNoteAnnotation(out, page, px, py + 20, a.comment, [1, 0.75, 0.1]);
+        }
+      } else if (a.kind === 'note') {
+        const sz = NOTE_SIZE, r = rectPdf(map, a.x, a.y, sz, sz), c = hexToRgb(a.color);
+        page.drawRectangle({ ...r, color: c, borderColor: rgb(0.45, 0.35, 0), borderWidth: 0.6 });
+        for (let k = 0; k < 3; k++) { const [x1, y1] = map(a.x + 5, a.y + 7 + k * 5), [x2, y2] = map(a.x + sz - 5, a.y + 7 + k * 5); page.drawLine({ start: { x: x1, y: y1 }, end: { x: x2, y: y2 }, thickness: 0.8, color: rgb(0.35, 0.3, 0.1) }); }
+        const { addNoteAnnotation } = await import('./pdftools');
+        const col = a.color.replace('#', ''); const n = parseInt(col, 16);
+        addNoteAnnotation(out, page, r.x, r.y + r.height, a.text, [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255]);
+      } else if (a.kind === 'shape') {
+        const c = hexToRgb(a.color);
+        if (a.shape === 'rect') page.drawRectangle({ ...rectPdf(map, a.x, a.y, a.w, a.h), borderColor: c, borderWidth: a.width });
+        else if (a.shape === 'ellipse') { const r = rectPdf(map, a.x, a.y, a.w, a.h); page.drawEllipse({ x: r.x + r.width / 2, y: r.y + r.height / 2, xScale: r.width / 2, yScale: r.height / 2, borderColor: c, borderWidth: a.width }); }
+        else {
+          const seg = (ax: number, ay: number, bx: number, by: number) => { const [x1, y1] = map(ax, ay), [x2, y2] = map(bx, by); page.drawLine({ start: { x: x1, y: y1 }, end: { x: x2, y: y2 }, thickness: a.width, color: c, lineCap: LineCapStyle.Round }); };
+          seg(a.x, a.y, a.x + a.w, a.y + a.h);
+          if (a.shape === 'arrow') for (const [hx, hy] of arrowHead(a.x, a.y, a.x + a.w, a.y + a.h, a.width)) seg(a.x + a.w, a.y + a.h, hx, hy);
+        }
+      } else if (a.kind === 'redact') {
+        // only reached if redactions were not applied; the editor applies them (removing the content) before export
+        page.drawRectangle({ ...rectPdf(map, a.x, a.y, a.w, a.h), color: rgb(0, 0, 0) });
       } else if (a.kind === 'image') {
         const { bytes, mime } = dataUrlBytes(a.src);
         const img = mime === 'image/jpeg' ? await out.embedJpg(bytes) : await out.embedPng(bytes);
@@ -172,6 +218,17 @@ export async function savePdf(inp: SaveInput): Promise<Uint8Array> {
     }
   }
   return await out.save();
+}
+
+/** Axis-aligned PDF rectangle for a display-space box (rotations are multiples of 90). */
+function rectPdf(map: (x: number, y: number) => [number, number], x: number, y: number, w: number, h: number) {
+  const [ax, ay] = map(x, y), [bx, by] = map(x + w, y + h);
+  return { x: Math.min(ax, bx), y: Math.min(ay, by), width: Math.abs(bx - ax), height: Math.abs(by - ay) };
+}
+/** End points of the two arrow-head strokes for an arrow from (x1,y1) to (x2,y2). */
+export function arrowHead(x1: number, y1: number, x2: number, y2: number, width: number): [number, number][] {
+  const ang = Math.atan2(y2 - y1, x2 - x1), len = Math.max(8, width * 5);
+  return [[x2 - len * Math.cos(ang - 0.45), y2 - len * Math.sin(ang - 0.45)], [x2 - len * Math.cos(ang + 0.45), y2 - len * Math.sin(ang + 0.45)]];
 }
 
 export async function blankPdf(): Promise<Uint8Array> {

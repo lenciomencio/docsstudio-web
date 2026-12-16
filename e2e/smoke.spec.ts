@@ -150,6 +150,7 @@ test('powerpoint editor: slides, text, background, present, export', async ({ pa
   await expect(page.getByTestId('present')).toHaveCount(0);
   await page.setViewportSize({ width: 390, height: 664 });
   await page.getByTestId('export').click();
+  await page.getByRole('button', { name: /PowerPoint \(\.pptx\)/ }).click();
   const bytes = await download(page);
   const pres = await pptxToPres(bytes);
   expect(pres.slides.length).toBe(2);
@@ -222,7 +223,7 @@ test('pdf editor: form, annotations, signature, pages, merge, export', async ({ 
   await expect(page.getByTestId('pages-grid').locator('.page-card')).toHaveCount(3);
   await page.waitForTimeout(500);
   await page.screenshot({ path: SHOTS + '07-pdf-pages.png' });
-  await page.getByRole('button', { name: 'Gotovo' }).click();
+  await page.getByRole('button', { name: 'Gotovo', exact: true }).click();
   await expect(page.locator('.pdf-page')).toHaveCount(3);
   await page.getByTestId('export').click();
   const out = await download(page);

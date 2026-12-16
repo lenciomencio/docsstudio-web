@@ -191,7 +191,13 @@ export function mount(root: HTMLElement, pres: Pres, api: EditorApi) {
   }
 
   const playBtn = h('button', { class: 'icon-btn', 'aria-label': t('playShow'), 'data-testid': 'play', onclick: () => present(0), title: t('playFromStart') }, '▶️');
-  const exportBtn = h('button', { class: 'btn primary', 'data-testid': 'export', style: { minHeight: '38px', padding: '0 12px' }, onclick: () => { save.flush(); exportFile(api.meta.name, 'pptx', () => presToPptx(pres)); } }, t('saveExport'));
+  const exportBtn = h('button', { class: 'btn primary', 'data-testid': 'export', style: { minHeight: '38px', padding: '0 12px' }, onclick: async () => {
+    save.flush();
+    const { choose } = await import('../ui');
+    const fmt = await choose(t('saveShare'), [{ value: 'pptx', label: 'PowerPoint (.pptx)', hint: t('exportPptxHint') }, { value: 'pdf', label: 'PDF', hint: t('exportSlidesPdfHint') }]);
+    if (fmt === 'pptx') exportFile(api.meta.name, 'pptx', () => presToPptx(pres));
+    if (fmt === 'pdf') exportFile(api.meta.name, 'pdf', async () => { const [{ presToPdf }, { loadFonts }] = await Promise.all([import('../core/office2pdf'), import('../fonts')]); return presToPdf(pres, await loadFonts()); });
+  } }, t('saveExport'));
   root.append(topbar(api, [playBtn, exportBtn]), elBar, main, thumbs);
   const onResize = debounce(() => { draw(); }, 150);
   window.addEventListener('resize', onResize);

@@ -127,6 +127,7 @@ export function mount(root: HTMLElement, state: { html: string }, api: EditorApi
   const mk = (key: string, label: string, title: string, fn: () => void, style: Record<string, string> = {}) => (btns[key] = tb(label, title, fn, { style }));
   const toolbar = h('div', { class: 'toolbar', role: 'toolbar' },
     mk('undo', '↶', t('undo'), cmd('undo')), mk('redo', '↷', t('redo'), cmd('redo')), h('span', { class: 'sep' }),
+    tb('✂️', t('cut'), () => clipCmd('cut'), { 'data-testid': 'doc-cut' }), tb('⧉', t('copy'), () => clipCmd('copy'), { 'data-testid': 'doc-copy' }), tb('📥', t('paste'), () => pasteCmd(), { 'data-testid': 'doc-paste' }), h('span', { class: 'sep' }),
     mk('bold', 'B', t('bold'), cmd('bold'), { fontWeight: '800' }), mk('italic', 'I', t('italic'), cmd('italic'), { fontStyle: 'italic', fontFamily: 'Georgia, serif' }), mk('underline', 'U', t('underline'), cmd('underline'), { textDecoration: 'underline' }), h('span', { class: 'sep' }),
     mk('p', '¶', t('normalText'), cmd('formatBlock', '<p>')), mk('h1', 'H1', t('heading1'), cmd('formatBlock', '<h1>')), mk('h2', 'H2', t('heading2'), cmd('formatBlock', '<h2>')), mk('h3', 'H3', t('heading3'), cmd('formatBlock', '<h3>')), h('span', { class: 'sep' }),
     mk('ul', '• ≡', t('bulletList'), cmd('insertUnorderedList')), mk('ol', '1. ≡', t('numberedList'), cmd('insertOrderedList')), h('span', { class: 'sep' }),
@@ -151,16 +152,64 @@ export function mount(root: HTMLElement, state: { html: string }, api: EditorApi
     for (const k of ['p', 'h1', 'h2', 'h3']) btns[k].classList.toggle('on', block === k);
   };
   page.addEventListener('keyup', refresh); page.addEventListener('mouseup', refresh); page.addEventListener('touchend', () => setTimeout(refresh, 50));
+  const insertCleanHtml = (html: string) => {
+    const tmp = document.createElement('div'); tmp.innerHTML = html;
+    tmp.querySelectorAll('script,style,meta,link,title,iframe,object,embed').forEach(n => n.remove());
+    tmp.querySelectorAll('*').forEach(n => { for (const a of Array.from(n.attributes)) if (!['src', 'href', 'colspan', 'rowspan'].includes(a.name) || /^\s*javascript:/i.test(a.value)) n.removeAttribute(a.name); });
+    document.execCommand('insertHTML', false, tmp.innerHTML);
+    save();
+  };
+  const insertImageFile = async (f: Blob) => {
+    const { url } = await loadImageScaled(await readAsDataURL(f), 1400);
+    document.execCommand('insertHTML', false, '<img src="' + url + '" alt="">');
+    save();
+  };
   page.addEventListener('paste', e => {
-    // Paste as clean HTML/plain text to avoid foreign styling.
-    const html = e.clipboardData?.getData('text/html');
+    const cd = e.clipboardData;
+    // pasted picture (e.g. a screenshot or a photo copied in another app)
+    const img = cd && Array.from(cd.files ?? []).find(f => f.type.startsWith('image/'));
+    if (img && !cd.getData('text/plain')) { e.preventDefault(); insertImageFile(img); return; }
+    // Paste as clean HTML to avoid foreign styling; plain text uses the browser's own paste.
+    const html = cd?.getData('text/html');
     if (!html) return;
     e.preventDefault();
-    const tmp = document.createElement('div'); tmp.innerHTML = html;
-    tmp.querySelectorAll('script,style,meta,link').forEach(n => n.remove());
-    tmp.querySelectorAll('*').forEach(n => { for (const a of Array.from(n.attributes)) if (!['src', 'href', 'colspan', 'rowspan'].includes(a.name)) n.removeAttribute(a.name); });
-    document.execCommand('insertHTML', false, tmp.innerHTML);
+    insertCleanHtml(html);
   });
+  // Explicit Cut / Copy / Paste buttons (iPhone users often don't find the long-press menu).
+  const clipCmd = async (c: 'cut' | 'copy') => {
+    restore();
+    const sel = getSelection();
+    const text = sel ? sel.toString() : '';
+    if (!text) { toast(t('selectTextFirst')); return; }
+    let ok = false;
+    try { ok = document.execCommand(c); } catch { ok = false; }
+    if (!ok) {
+      try { await navigator.clipboard.writeText(text); ok = true; if (c === 'cut') document.execCommand('delete'); } catch { ok = false; }
+    }
+    toast(ok ? t(c === 'cut' ? 'cutToast' : 'copiedToast') : t('copyManually'));
+    save();
+  };
+  const pasteCmd = async () => {
+    const saved = range;
+    try {
+      const nav = navigator.clipboard as any;
+      if (nav?.read) {
+        const items = await nav.read();
+        for (const it of items) {
+          const imgType = it.types.find((x: string) => x.startsWith('image/'));
+          range = saved; restore();
+          if (it.types.includes('text/html')) { insertCleanHtml(await (await it.getType('text/html')).text()); return; }
+          if (it.types.includes('text/plain')) { document.execCommand('insertText', false, await (await it.getType('text/plain')).text()); save(); return; }
+          if (imgType) { await insertImageFile(await it.getType(imgType)); return; }
+        }
+      }
+      const txt = await navigator.clipboard.readText();
+      range = saved; restore();
+      document.execCommand('insertText', false, txt); save();
+    } catch {
+      toast(t('pasteHint'), 4000);
+    }
+  };
 
   const exportBtn = h('button', { class: 'btn primary', 'data-testid': 'export', style: { minHeight: '38px', padding: '0 12px' }, onclick: async () => {
     save.flush();

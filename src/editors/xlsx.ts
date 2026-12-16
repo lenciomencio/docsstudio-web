@@ -209,7 +209,8 @@ export function mount(root: HTMLElement, state: State, api: EditorApi) {
   const exportBtn = h('button', { class: 'btn primary', 'data-testid': 'export', style: { minHeight: '38px', padding: '0 12px' }, onclick: async () => {
     if (editing) commit(0);
     save.flush();
-    const fmt = await choose(t('saveShare'), [{ value: 'xlsx', label: 'Excel (.xlsx)', hint: t('exportXlsxHint') }, { value: 'csv', label: 'CSV (.csv)', hint: t('exportCsvHint') }]);
+    const fmt = await choose(t('saveShare'), [{ value: 'xlsx', label: 'Excel (.xlsx)', hint: t('exportXlsxHint') }, { value: 'csv', label: 'CSV (.csv)', hint: t('exportCsvHint') }, { value: 'pdf', label: 'PDF', hint: t('exportSheetPdfHint') }]);
+    if (fmt === 'pdf') exportFile(api.meta.name, 'pdf', async () => { const [{ sheetsToBlocks }, { blocksToPdf }, { loadFonts }] = await Promise.all([import('../core/office2pdf'), import('../core/docmodel'), import('../fonts')]); return blocksToPdf(sheetsToBlocks(state.sheets), await loadFonts()); });
     if (fmt === 'xlsx') exportFile(api.meta.name, 'xlsx', async () => toXlsxBytes(state.sheets));
     if (fmt === 'csv') exportFile(api.meta.name + (state.sheets.length > 1 ? ' - ' + sheet().name : ''), 'csv', async () => new Blob(['\ufeff' + toCsv(sheet(), state.sheets)], { type: 'text/csv;charset=utf-8' }));
   } }, t('saveExport'));

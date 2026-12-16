@@ -3,7 +3,7 @@ import { DICTS, KEYS, LANGS, detectLang, type Lang } from '../src/i18n';
 
 const LANG_IDS: Lang[] = ['sr', 'sr-Cyrl', 'bs', 'hr', 'en', 'de', 'fr', 'es', 'it', 'ar'];
 const ph = (s: string) => (s.match(/\{\w+\}/g) ?? []).sort().join(',');
-const BRANDS = /DocsStudio( Web)?|Word|Excel|PowerPoint|PDF|CSV|iPhone|Safari|Pages|Google|Docs|SUM|AVERAGE|MIN|MAX|COUNT|xlsx?|docx?|pptx?|csv|pdf|px/g;
+const BRANDS = /DocsStudio( Web)?|Word|Excel|PowerPoint|PDF|CSV|iPhone|Safari|Pages|Google|Docs|OCR|PNG|JPG|ZIP|AES|MB|dpi|SUM|AVERAGE|MIN|MAX|COUNT|xlsx?|docx?|pptx?|csv|pdf|px/g;
 
 describe('i18n: all ten languages', () => {
   it('offers every language in its own name', () => {

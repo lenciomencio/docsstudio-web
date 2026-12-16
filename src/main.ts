@@ -26,7 +26,7 @@ export const TYPE_INFO: Record<DocType, { label: string; icon: string; color: st
 };
 
 const app = document.getElementById('app')!;
-export const APP_VERSION = '1.3';
+export const APP_VERSION = '1.4';
 
 function langSwitch() {
   const sel = h('select', { class: 'lang-select', 'data-testid': 'lang-select', 'aria-label': t('language') },
@@ -52,13 +52,36 @@ async function newOf(type: DocType) {
   if (type === 'pdf') { const { blankPdf } = await import('./core/pdfops'); const b = await blankPdf(); return createDoc('pdf', t('defPdf'), { srcs: [b], pages: [{ src: 0, index: 0, rot: 0, key: newId() }], annots: {}, flatten: false }); }
 }
 
+const IMG_EXT = /^(jpe?g|png|webp|gif|bmp|heic|heif|avif)$/;
+const isImage = (f: File) => IMG_EXT.test((f.name.split('.').pop() || '').toLowerCase()) || f.type.startsWith('image/');
+/** One or more photos/scans -> a new PDF (one page per image). */
+export async function importImages(files: File[]) {
+  try {
+    const { loadImageScaled, readAsDataURL } = await import('./ui');
+    const { dataUrlBytes } = await import('./core/pdfops');
+    const { imagesToPdf } = await import('./core/pdftools');
+    const imgs = [];
+    for (const f of files) { const { url, w, h: hh } = await loadImageScaled(await readAsDataURL(f), 2400); const { bytes, mime } = dataUrlBytes(url); imgs.push({ bytes, mime, w, h: hh }); }
+    const b = await imagesToPdf(imgs, 'a4');
+    return createDoc('pdf', files[0].name.replace(/\.[^.]+$/, '') || t('defPdf'), { srcs: [b], pages: imgs.map((_, i) => ({ src: 0, index: i, rot: 0, key: newId() })), annots: {}, flatten: false });
+  } catch (e) { console.error(e); toast(t('cannotOpen', { msg: (e as Error).message }), 4000); }
+}
+export async function importFiles(files: File[]) {
+  if (files.length > 1 && files.every(isImage)) return importImages(files);
+  if (files[0]) return importFile(files[0]);
+}
 export async function importFile(file: File) {
   const name = file.name.replace(/\.[^.]+$/, '');
   const ext = (file.name.split('.').pop() || '').toLowerCase();
-  const buf = new Uint8Array(await file.arrayBuffer());
+  let buf: Uint8Array = new Uint8Array(await file.arrayBuffer());
   try {
+    if (IMG_EXT.test(ext) || file.type.startsWith('image/')) return importImages([file]);
     if (ext === 'pdf' || file.type === 'application/pdf') {
       const { PDFDocument } = await import('pdf-lib');
+      const { unlockPdf } = await import('./editors/pdftools-ui');
+      const unlocked = await unlockPdf(buf, file.name);
+      if (!unlocked) return;
+      buf = unlocked;
       const d = await PDFDocument.load(buf, { ignoreEncryption: true });
       const pages = d.getPages().map((_, i) => ({ src: 0, index: i, rot: 0, key: newId() }));
       return createDoc('pdf', name, { srcs: [buf], pages, annots: {}, flatten: false });
@@ -87,8 +110,8 @@ async function home() {
   document.title = 'DocsStudio';
   const list = h('div', { class: 'recent-list' }, h('p', { class: 'muted' }, t('loading')));
   const openBtn = h('button', { class: 'btn primary big', 'data-testid': 'open-file', onclick: async () => {
-    const files = await pickFile('.pdf,.docx,.xlsx,.xls,.csv,.ods,.pptx,application/pdf');
-    if (files[0]) await importFile(files[0]);
+    const files = await pickFile('.pdf,.docx,.xlsx,.xls,.csv,.ods,.pptx,application/pdf,image/*', true);
+    if (files.length) await importFiles(files);
   } }, t('openFile'));
   const isIos = /iPhone|iPad|iPod/.test(navigator.userAgent);
   const standalone = matchMedia('(display-mode: standalone)').matches || (navigator as any).standalone;

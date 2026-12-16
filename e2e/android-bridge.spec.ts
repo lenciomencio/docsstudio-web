@@ -64,6 +64,7 @@ test('android: import pptx, edit, share', async ({ page }) => {
   await expect(page.getByTestId('stage')).toContainText('Uvoz');
   expect(await page.evaluate(() => document.documentElement.dir)).toBe('rtl');
   await page.getByTestId('export').click();
+  await page.getByRole('button', { name: /PowerPoint \(\.pptx\)/ }).click();
   await page.getByTestId('android-share').click();
   const save = (await calls(page)).find(c => c.fn === 'saveFile');
   expect(save.action).toBe('share');

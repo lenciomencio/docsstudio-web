@@ -8,10 +8,13 @@ export const MIME: Record<string, string> = {
   xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
   csv: 'text/csv',
+  zip: 'application/zip',
+  png: 'image/png',
+  jpg: 'image/jpeg',
 };
 
 export function safeName(name: string, ext: string) {
-  const base = (name || t('defFile')).replace(/[\\/:*?"<>|]+/g, '_').replace(/\.(pdf|docx|xlsx|pptx|csv)$/i, '').trim() || t('defFile');
+  const base = (name || t('defFile')).replace(/[\\/:*?"<>|]+/g, '_').replace(/\.(pdf|docx|xlsx|pptx|csv|zip|png|jpg)$/i, '').trim() || t('defFile');
   return base + '.' + ext;
 }
 
