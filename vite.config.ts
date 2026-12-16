@@ -1,12 +1,13 @@
 import { defineConfig } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
 
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
   base: './',
   build: { target: 'es2020', chunkSizeWarningLimit: 4000, sourcemap: false },
   worker: { format: 'es' },
   plugins: [
     VitePWA({
+      disable: mode === 'android',
       registerType: 'autoUpdate',
       injectRegister: false,
       includeAssets: ['icons/*.png', 'fonts/*.ttf'],
@@ -40,4 +41,4 @@ export default defineConfig({
     }),
   ],
   test: { environment: 'node', include: ['tests/**/*.test.ts'] },
-} as any);
+} as any));

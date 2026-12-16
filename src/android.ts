@@ -1,0 +1,31 @@
+// Bridge to the native DocsStudio Android app, which hosts the Excel and PowerPoint editors
+// in an offline WebView. window.DocsAndroid only exists inside that app.
+export interface AndroidBridge {
+  getLang(): string;
+  /** JSON: { mode: 'new', type: 'xlsx'|'pptx' } | { mode: 'open', name: string, ext: string } | { mode: 'resume', id: string } */
+  getLaunch(): string;
+  /** base64 of the file to import when launch.mode === 'open' */
+  readLaunchFile(): string;
+  /** action: 'share' | 'downloads' */
+  saveFile(name: string, mime: string, base64: string, action: string): void;
+  onSaved(id: string, name: string, type: string): void;
+  /** JSON array of document ids deleted from the native home screen */
+  pendingDeletes(): string;
+  close(): void;
+}
+
+export const bridge: AndroidBridge | undefined = typeof window !== 'undefined' ? (window as any).DocsAndroid : undefined;
+export const isAndroid = !!bridge;
+
+export function bytesToBase64(bytes: Uint8Array): string {
+  let s = '';
+  const CH = 0x8000;
+  for (let i = 0; i < bytes.length; i += CH) s += String.fromCharCode.apply(null, bytes.subarray(i, i + CH) as unknown as number[]);
+  return btoa(s);
+}
+export function base64ToBytes(b64: string): Uint8Array {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}

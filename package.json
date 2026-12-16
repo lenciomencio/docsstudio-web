@@ -5,6 +5,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -p . && vite build",
+    "build:android": "tsc -p . && vite build --mode android --outDir dist-android",
     "preview": "vite preview",
     "test": "vitest run",
     "e2e": "playwright test"

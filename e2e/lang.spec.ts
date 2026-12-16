@@ -17,8 +17,14 @@ const cases = [
   { locale: 'en-US', lang: 'en', dir: 'ltr', htmlLang: 'en', open: 'Open file', shot: 'lang-en' },
   { locale: 'de-DE', lang: 'de', dir: 'ltr', htmlLang: 'de', open: 'Datei öffnen', shot: 'lang-de' },
   { locale: 'ar-MA', lang: 'ar', dir: 'rtl', htmlLang: 'ar', open: 'فتح ملف', shot: 'lang-ar' },
-  { locale: 'hr-HR', lang: 'sr', dir: 'ltr', htmlLang: 'sr-Latn', open: 'Otvori fajl', shot: '' },
-  { locale: 'fr-FR', lang: 'en', dir: 'ltr', htmlLang: 'en', open: 'Open file', shot: '' },
+  { locale: 'sr-Latn-RS', lang: 'sr', dir: 'ltr', htmlLang: 'sr-Latn', open: 'Otvori fajl', shot: '' },
+  { locale: 'sr-Cyrl-RS', lang: 'sr-Cyrl', dir: 'ltr', htmlLang: 'sr-Cyrl', open: 'Отвори фајл', shot: 'lang-sr-Cyrl' },
+  { locale: 'hr-HR', lang: 'hr', dir: 'ltr', htmlLang: 'hr', open: 'Otvori datoteku', shot: 'lang-hr' },
+  { locale: 'bs-BA', lang: 'bs', dir: 'ltr', htmlLang: 'bs', open: 'Otvori datoteku', shot: '' },
+  { locale: 'fr-FR', lang: 'fr', dir: 'ltr', htmlLang: 'fr', open: 'Ouvrir un fichier', shot: 'lang-fr' },
+  { locale: 'es-ES', lang: 'es', dir: 'ltr', htmlLang: 'es', open: 'Abrir archivo', shot: '' },
+  { locale: 'it-IT', lang: 'it', dir: 'ltr', htmlLang: 'it', open: 'Apri file', shot: '' },
+  { locale: 'ja-JP', lang: 'en', dir: 'ltr', htmlLang: 'en', open: 'Open file', shot: '' },
 ];
 
 for (const c of cases) {
@@ -32,7 +38,7 @@ for (const c of cases) {
       expect(h.dir).toBe(c.dir);
       await expect(page.getByTestId('open-file')).toContainText(c.open);
       const opts = await page.getByTestId('lang-select').locator('option').allTextContents();
-      expect(opts).toEqual(['Srpski', 'English', 'Deutsch', 'العربية']);
+      expect(opts).toEqual(['Srpski (latinica)', 'Српски (ћирилица)', 'Bosanski', 'Hrvatski', 'English', 'Deutsch', 'Français', 'Español', 'Italiano', 'العربية']);
       await expect(page.getByTestId('lang-select')).toHaveValue(c.lang);
       if (c.dir === 'rtl') {
         // back button / header mirrored: language picker sits on the left side in RTL

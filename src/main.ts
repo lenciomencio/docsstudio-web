@@ -2,6 +2,7 @@ import './style.css';
 import { h, toast, confirmBox, pickFile, ask, fmtSize } from './ui';
 import { LANGS, isLang, t, getLang, setLang, onLangChange, locale, Lang } from './i18n';
 import { listRecent, getMeta, getData, saveDoc, deleteDoc, newId, Meta, DocType, renameDoc, requestPersistence } from './store';
+import { bridge, base64ToBytes } from './android';
 
 export interface EditorApi {
   meta: Meta;
@@ -25,7 +26,7 @@ export const TYPE_INFO: Record<DocType, { label: string; icon: string; color: st
 };
 
 const app = document.getElementById('app')!;
-export const APP_VERSION = '1.1';
+export const APP_VERSION = '1.2';
 
 function langSwitch() {
   const sel = h('select', { class: 'lang-select', 'data-testid': 'lang-select', 'aria-label': t('language') },
@@ -40,6 +41,7 @@ function badge(t: DocType) { const i = TYPE_INFO[t]; return h('span', { class: '
 export async function createDoc(type: DocType, name: string, state: unknown) {
   const meta: Meta = { id: newId(), name, type, updated: Date.now() };
   await saveDoc(meta, state);
+  bridge?.onSaved(meta.id, meta.name, meta.type);
   location.hash = '#/edit/' + meta.id;
 }
 
@@ -122,8 +124,8 @@ async function openEditor(id: string) {
   app.replaceChildren(root);
   const api: EditorApi = {
     meta,
-    persist: async (s) => { try { await saveDoc(meta, s); } catch (e) { console.error(e); toast(t('saveFailed', { msg: (e as Error).message })); } },
-    rename: async (n) => { meta.name = n; document.title = n + ' · DocsStudio'; await renameDoc(meta.id, n); },
+    persist: (s) => (saving = saving.then(async () => { try { await saveDoc(meta, s); bridge?.onSaved(meta.id, meta.name, meta.type); } catch (e) { console.error(e); toast(t('saveFailed', { msg: (e as Error).message })); } })),
+    rename: (n) => (saving = saving.then(async () => { meta.name = n; document.title = n + ' · DocsStudio'; await renameDoc(meta.id, n); bridge?.onSaved(meta.id, n, meta.type); })),
     back: () => { location.hash = '#/'; },
   };
   cleanup = mount(root, state, api);
@@ -132,13 +134,43 @@ async function openEditor(id: string) {
 async function route() {
   try { if (typeof cleanup === 'function') cleanup(); } catch (e) { console.error(e); }
   cleanup = undefined;
+  await saving; // the editor's final save (chained) must land before the document is read again
   const m = /^#\/edit\/(.+)$/.exec(location.hash);
   if (m) await openEditor(decodeURIComponent(m[1]));
+  else if (bridge) { await saving; bridge.close(); }
   else await home();
 }
+let saving: Promise<void> = Promise.resolve();
+
+/** Inside the Android app: language comes from the app, the launch request decides what to open. */
+async function androidBoot() {
+  if (!bridge) return;
+  document.documentElement.classList.add('android');
+  const l = bridge.getLang();
+  if (isLang(l)) setLang(l);
+  try { for (const id of JSON.parse(bridge.pendingDeletes() || '[]')) await deleteDoc(String(id)); } catch (e) { console.error(e); }
+  const launch = JSON.parse(bridge.getLaunch() || '{}');
+  // system back button from the native side
+  (window as any).__dsBack = () => { if (/^#\/edit\//.test(location.hash)) location.hash = '#/'; else { saving.then(() => bridge!.close()); } };
+  if (launch.mode === 'resume' && launch.id) {
+    if (await getMeta(launch.id)) { location.hash = '#/edit/' + launch.id; return; }
+    toast(t('fileNotFound')); setTimeout(() => bridge!.close(), 1500); return;
+  }
+  if (launch.mode === 'new' && (launch.type === 'xlsx' || launch.type === 'pptx')) { await newOf(launch.type); return; }
+  if (launch.mode === 'open') {
+    const bytes = base64ToBytes(bridge.readLaunchFile());
+    const file = new File([bytes as BlobPart], (launch.name || 'file') + '.' + (launch.ext || 'xlsx'));
+    await importFile(file);
+    if (!/^#\/edit\//.test(location.hash)) setTimeout(() => bridge!.close(), 2500);
+    return;
+  }
+  bridge.close();
+}
+
 window.addEventListener('hashchange', route);
 onLangChange(() => { route(); });
-route();
+if (bridge) { history.replaceState(null, '', location.pathname + location.search); androidBoot().catch(e => { console.error(e); toast(String(e), 4000); }); }
+else route();
 requestPersistence();
 
 // Files dropped on desktop
@@ -146,7 +178,7 @@ window.addEventListener('dragover', e => e.preventDefault());
 window.addEventListener('drop', e => { e.preventDefault(); const f = e.dataTransfer?.files?.[0]; if (f) importFile(f); });
 
 // Service worker (offline)
-if ('serviceWorker' in navigator && import.meta.env.PROD) {
+if ('serviceWorker' in navigator && import.meta.env.PROD && !bridge) {
   import('virtual:pwa-register').then(({ registerSW }) => {
     let reg: ServiceWorkerRegistration | undefined;
     registerSW({

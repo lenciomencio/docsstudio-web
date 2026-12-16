@@ -178,3 +178,6 @@ textarea.input, .input { unicode-bidi: plaintext; }
 [lang=ar] body, html[lang=ar] { font-family: -apple-system, BlinkMacSystemFont, 'SF Arabic', 'Geeza Pro', 'Segoe UI', 'Noto Sans Arabic', 'DejaVu Sans', sans-serif; }
 .grid-scroll, table.grid { direction: ltr; }
 .doc-page p, .doc-page h1, .doc-page h2, .doc-page h3, .doc-page li, .doc-page td, .doc-page div { unicode-bidi: plaintext; }
+
+/* Inside the Android app the language is chosen natively */
+html.android .topbar .lang-select { display: none; }

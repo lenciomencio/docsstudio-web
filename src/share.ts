@@ -1,5 +1,6 @@
 import { h, modal, toast, fmtSize } from './ui';
 import { t } from './i18n';
+import { bridge, bytesToBase64 } from './android';
 
 export const MIME: Record<string, string> = {
   pdf: 'application/pdf',
@@ -38,6 +39,13 @@ export async function exportFile(name: string, ext: string, gen: () => Promise<U
     const file = new File([blob], filename, { type: MIME[ext] ?? blob.type });
     status.textContent = filename + ' · ' + fmtSize(blob.size);
     status.className = '';
+    if (bridge) {
+      const b64 = bytesToBase64(new Uint8Array(await blob.arrayBuffer()));
+      const mime = MIME[ext] ?? 'application/octet-stream';
+      actions.appendChild(h('button', { class: 'btn primary', 'data-testid': 'android-share', onclick: () => { bridge!.saveFile(filename, mime, b64, 'share'); m.close(); } }, t('share')));
+      actions.appendChild(h('button', { class: 'btn', 'data-testid': 'download', onclick: () => { bridge!.saveFile(filename, mime, b64, 'downloads'); m.close(); } }, t('saveDownloads')));
+      return;
+    }
     if (canShareFiles() && navigator.canShare({ files: [file] })) {
       actions.appendChild(h('button', { class: 'btn primary', onclick: async () => {
         try { await navigator.share({ files: [file], title: filename }); m.close(); }
