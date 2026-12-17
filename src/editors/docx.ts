@@ -6,6 +6,11 @@ import { exportFile } from '../share';
 import type { EditorApi } from '../main';
 import type { Block, Run, Align } from '../core/docmodel';
 import { dataUrlBytes } from '../core/pdfops';
+import { speak, stopSpeaking, isSpeaking, onSpeakingChange, guessLang, canSpeak } from '../core/tts';
+import { getLang } from '../i18n';
+
+import { foldText } from '../core/fold';
+export { foldChar, foldText } from '../core/fold';
 
 export async function docxToHtml(buf: Uint8Array): Promise<string> {
   const res = await mammoth.convertToHtml({ arrayBuffer: buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) as ArrayBuffer }, { styleMap: ['u => u', "p[style-name='Title'] => h1:fresh", "p[style-name='Subtitle'] => h2:fresh"] });
@@ -124,9 +129,12 @@ export function mount(root: HTMLElement, state: { html: string }, api: EditorApi
   };
   const cmd = (c: string, v?: string) => () => { restore(); document.execCommand(c, false, v); onSel(); refresh(); save(); };
   const btns: Record<string, HTMLElement> = {};
+  let readBtn!: HTMLElement;
   const mk = (key: string, label: string, title: string, fn: () => void, style: Record<string, string> = {}) => (btns[key] = tb(label, title, fn, { style }));
   const toolbar = h('div', { class: 'toolbar', role: 'toolbar' },
-    mk('undo', '↶', t('undo'), cmd('undo')), mk('redo', '↷', t('redo'), cmd('redo')), h('span', { class: 'sep' }),
+    mk('undo', '↶', t('undo'), cmd('undo')), mk('redo', '↷', t('redo'), cmd('redo')),
+    tb('🔍', t('findReplace'), () => toggleFind(), { 'data-testid': 'doc-find' }),
+    (readBtn = tb('🔊', t('readAloud'), () => toggleRead(), { 'data-testid': 'doc-read' })), h('span', { class: 'sep' }),
     tb('✂️', t('cut'), () => clipCmd('cut'), { 'data-testid': 'doc-cut' }), tb('⧉', t('copy'), () => clipCmd('copy'), { 'data-testid': 'doc-copy' }), tb('📥', t('paste'), () => pasteCmd(), { 'data-testid': 'doc-paste' }), h('span', { class: 'sep' }),
     mk('bold', 'B', t('bold'), cmd('bold'), { fontWeight: '800' }), mk('italic', 'I', t('italic'), cmd('italic'), { fontStyle: 'italic', fontFamily: 'Georgia, serif' }), mk('underline', 'U', t('underline'), cmd('underline'), { textDecoration: 'underline' }), h('span', { class: 'sep' }),
     mk('p', '¶', t('normalText'), cmd('formatBlock', '<p>')), mk('h1', 'H1', t('heading1'), cmd('formatBlock', '<h1>')), mk('h2', 'H2', t('heading2'), cmd('formatBlock', '<h2>')), mk('h3', 'H3', t('heading3'), cmd('formatBlock', '<h3>')), h('span', { class: 'sep' }),
@@ -142,7 +150,151 @@ export function mount(root: HTMLElement, state: { html: string }, api: EditorApi
       save();
     }),
     tb('▦', t('insertTable'), () => { restore(); document.execCommand('insertHTML', false, '<table><tr><td>&nbsp;</td><td>&nbsp;</td></tr><tr><td>&nbsp;</td><td>&nbsp;</td></tr></table><p><br></p>'); save(); }),
+    tb(t('addRow'), t('addRow'), () => tableOp('addRow'), { 'data-testid': 'tbl-add-row', class: 'tb tb-text' }),
+    tb(t('addCol'), t('addCol'), () => tableOp('addCol'), { 'data-testid': 'tbl-add-col', class: 'tb tb-text' }),
+    tb(t('delRow'), t('delRow'), () => tableOp('delRow'), { 'data-testid': 'tbl-del-row', class: 'tb tb-text' }),
+    tb(t('delCol'), t('delCol'), () => tableOp('delCol'), { 'data-testid': 'tbl-del-col', class: 'tb tb-text' }),
   );
+  // ---------- table rows / columns ----------
+  function tableOp(op: 'addRow' | 'addCol' | 'delRow' | 'delCol') {
+    const node = range?.startContainer;
+    const el = node ? (node.nodeType === 1 ? node as Element : node.parentElement) : null;
+    const cell = el?.closest('td,th') as HTMLTableCellElement | null;
+    if (!cell || !page.contains(cell)) { toast(t('notInTable')); return; }
+    const row = cell.parentElement as HTMLTableRowElement;
+    const table = cell.closest('table') as HTMLTableElement;
+    const col = Array.from(row.children).indexOf(cell);
+    const newCell = (tag = 'td') => { const c = document.createElement(tag); c.innerHTML = '&nbsp;'; return c; };
+    let focusCell: Element | null = cell;
+    if (op === 'addRow') {
+      const nr = document.createElement('tr');
+      for (const c of Array.from(row.children)) { const n = newCell(c.tagName === 'TH' ? 'th' : 'td'); const cs = c.getAttribute('colspan'); if (cs) n.setAttribute('colspan', cs); nr.appendChild(n); }
+      row.after(nr); focusCell = nr.children[Math.min(col, nr.children.length - 1)];
+    } else if (op === 'addCol') {
+      for (const r of Array.from(table.rows)) { const ref = r.children[Math.min(col, r.children.length - 1)]; const n = newCell(ref?.tagName === 'TH' ? 'th' : 'td'); if (ref) ref.after(n); else r.appendChild(n); }
+      focusCell = row.children[col + 1];
+    } else if (op === 'delRow') {
+      const next = row.nextElementSibling || row.previousElementSibling;
+      row.remove();
+      focusCell = next ? next.children[Math.min(col, next.children.length - 1)] : null;
+      if (!table.rows.length) { table.remove(); focusCell = null; }
+    } else {
+      for (const r of Array.from(table.rows)) r.children[Math.min(col, r.children.length - 1)]?.remove();
+      for (const r of Array.from(table.rows)) if (!r.children.length) r.remove();
+      if (!table.rows.length) { table.remove(); focusCell = null; }
+      else focusCell = row.children[Math.max(0, col - 1)] ?? null;
+    }
+    if (focusCell) { const rg = document.createRange(); rg.selectNodeContents(focusCell); rg.collapse(true); range = rg; restore(); }
+    save();
+  }
+
+  // ---------- read aloud ----------
+  function toggleRead() {
+    if (isSpeaking()) { stopSpeaking(); return; }
+    const sel = getSelection();
+    const picked = sel && page.contains(sel.anchorNode) ? sel.toString() : '';
+    const text = picked.trim() ? picked : page.innerText;
+    if (!text.trim()) return;
+    if (!canSpeak() || !speak(text, guessLang(text, getLang()))) toast(t('noVoice'), 4000);
+  }
+  onSpeakingChange(on => { readBtn.textContent = on ? '⏹' : '🔊'; readBtn.title = on ? t('stopReading') : t('readAloud'); readBtn.classList.toggle('on', on); });
+
+  // ---------- find & replace ----------
+  const findIn = h('input', { class: 'find-input', type: 'search', placeholder: t('findLabel'), 'aria-label': t('findLabel'), 'data-testid': 'find-input', enterkeyhint: 'search' }) as HTMLInputElement;
+  const replIn = h('input', { class: 'find-input', type: 'text', placeholder: t('replaceLabel'), 'aria-label': t('replaceLabel'), 'data-testid': 'replace-input' }) as HTMLInputElement;
+  const findCount = h('span', { class: 'find-count', 'data-testid': 'find-count' }, '');
+  let lastHit: { start: number; end: number } | null = null;
+  const textMap = () => {
+    const nodes: { n: Text; start: number }[] = [];
+    let all = '';
+    const w = document.createTreeWalker(page, NodeFilter.SHOW_TEXT);
+    for (let n = w.nextNode() as Text | null; n; n = w.nextNode() as Text | null) { nodes.push({ n, start: all.length }); all += n.data; }
+    return { nodes, all, folded: foldText(all) };
+  };
+  const posOf = (nodes: { n: Text; start: number }[], off: number, end = false) => {
+    for (let i = 0; i < nodes.length; i++) {
+      const { n, start } = nodes[i];
+      if (off < start + n.data.length || (end && off === start + n.data.length) || i === nodes.length - 1) return { node: n, offset: Math.min(n.data.length, off - start) };
+    }
+    return null;
+  };
+  const allHits = (folded: string, q: string) => { const out: number[] = []; if (!q) return out; for (let i = folded.indexOf(q); i >= 0; i = folded.indexOf(q, i + Math.max(1, q.length))) out.push(i); return out; };
+  const hl = (globalThis as any).CSS?.highlights as Map<string, any> | undefined;
+  const HL = (globalThis as any).Highlight as (new (...r: Range[]) => any) | undefined;
+  const rangeOf = (nodes: { n: Text; start: number }[], start: number, end: number) => {
+    const a = posOf(nodes, start), b = posOf(nodes, end, true);
+    if (!a || !b) return null;
+    const rg = document.createRange(); rg.setStart(a.node, a.offset); rg.setEnd(b.node, b.offset);
+    return rg;
+  };
+  const clearHl = () => { hl?.delete('ds-find'); hl?.delete('ds-find-cur'); };
+  // focus=false: only highlight (keeps the keyboard on the search field); focus=true: real selection for editing
+  const selectHit = (nodes: { n: Text; start: number }[], start: number, end: number, focus = false, all: number[] = [], qlen = 0) => {
+    const rg = rangeOf(nodes, start, end);
+    if (!rg) return;
+    range = rg;
+    if (focus || !hl || !HL) restore();
+    else {
+      hl.set('ds-find', new HL(...all.map(i => rangeOf(nodes, i, i + qlen)).filter((x): x is Range => !!x)));
+      hl.set('ds-find-cur', new HL(rg));
+    }
+    (rg.startContainer.parentElement as HTMLElement | null)?.scrollIntoView({ block: 'center' });
+    lastHit = { start, end };
+  };
+  function findNext(fromStart = false): boolean {
+    const q = foldText(findIn.value);
+    const { nodes, folded } = textMap();
+    const hits = allHits(folded, q);
+    if (!q) { findCount.textContent = ''; clearHl(); return false; }
+    if (!hits.length) { findCount.textContent = t('notFound'); lastHit = null; clearHl(); return false; }
+    const from = fromStart || !lastHit ? 0 : lastHit.start + 1;
+    let idx = hits.findIndex(i => i >= from);
+    if (idx < 0) idx = 0;
+    selectHit(nodes, hits[idx], hits[idx] + q.length, false, hits, q.length);
+    findCount.textContent = (idx + 1) + ' / ' + hits.length;
+    return true;
+  }
+  function replaceOne() {
+    const q = foldText(findIn.value);
+    if (!q) return;
+    const { nodes, folded } = textMap();
+    if (!lastHit || folded.slice(lastHit.start, lastHit.end) !== q) { findNext(); return; }
+    selectHit(nodes, lastHit.start, lastHit.end, true);
+    clearHl();
+    document.execCommand('insertText', false, replIn.value);
+    lastHit = { start: lastHit.start + replIn.value.length - 1, end: lastHit.start + replIn.value.length - 1 };
+    save();
+    findNext();
+  }
+  function replaceAll() {
+    const q = foldText(findIn.value);
+    if (!q) return;
+    let pos = 0, n = 0;
+    while (n < 5000) {
+      const { nodes, folded } = textMap();
+      const i = folded.indexOf(q, pos);
+      if (i < 0) break;
+      selectHit(nodes, i, i + q.length, true);
+      if (replIn.value) document.execCommand('insertText', false, replIn.value); else document.execCommand('delete');
+      pos = i + replIn.value.length; n++;
+    }
+    lastHit = null;
+    clearHl();
+    save();
+    findCount.textContent = t('replacedN', { n });
+    toast(t('replacedN', { n }));
+  }
+  findIn.addEventListener('input', () => { lastHit = null; findNext(true); });
+  findIn.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); findNext(); } });
+  const findBar = h('div', { class: 'find-bar', 'data-testid': 'find-bar', style: { display: 'none' } },
+    h('div', { class: 'find-row' }, findIn, findCount, tb('⌄', t('findNext'), () => findNext(), { 'data-testid': 'find-next' }), tb('✕', t('close'), () => toggleFind(false), { 'data-testid': 'find-close' })),
+    h('div', { class: 'find-row' }, replIn, tb(t('replaceOne'), t('replaceOne'), () => replaceOne(), { 'data-testid': 'replace-one', class: 'tb tb-text' }), tb(t('replaceAll'), t('replaceAll'), () => replaceAll(), { 'data-testid': 'replace-all', class: 'tb tb-text' })));
+  function toggleFind(show?: boolean) {
+    const on = show ?? findBar.style.display === 'none';
+    findBar.style.display = on ? '' : 'none';
+    if (!on) clearHl();
+    if (on) { const sel = getSelection()?.toString(); if (sel && sel.length < 80 && !sel.includes('\n')) findIn.value = sel; findIn.focus(); if (findIn.value) findNext(true); }
+  }
   const refresh = () => {
     const q = (c: string) => { try { return document.queryCommandState(c); } catch { return false; } };
     btns.bold.classList.toggle('on', q('bold')); btns.italic.classList.toggle('on', q('italic')); btns.underline.classList.toggle('on', q('underline'));
@@ -224,9 +376,9 @@ export function mount(root: HTMLElement, state: { html: string }, api: EditorApi
       return m.blocksToPdf(blocks, await loadFonts());
     });
   } }, t('saveExport'));
-  root.append(topbar(api, [exportBtn]), toolbar, h('div', { class: 'doc-scroll' }, page), status);
+  root.append(topbar(api, [exportBtn]), toolbar, findBar, h('div', { class: 'doc-scroll' }, page), status);
   status.textContent = t('wordsAuto', { n: wordCount() });
   if (!state.html || state.html.length < 80) setTimeout(() => { page.focus(); }, 100);
   void toast;
-  return () => { save.flush(); document.removeEventListener('selectionchange', onSel); };
+  return () => { save.flush(); document.removeEventListener('selectionchange', onSel); stopSpeaking(); onSpeakingChange(null); clearHl(); };
 }

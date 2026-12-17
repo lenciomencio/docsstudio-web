@@ -11,6 +11,7 @@ import { newId, kvGet, kvSet } from '../store';
 import { getLang } from '../i18n';
 import { autoOcrLangs, textQuality, hashBytes, ocrCacheKey, ocrCacheGet, ocrCacheSet, ocrCanvas, type OcrPage } from '../core/ocr';
 import type { OcrWord } from '../core/pdftools';
+import { speak, stopSpeaking, isSpeaking, onSpeakingChange, guessLang, canSpeak } from '../core/tts';
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
 const asset = (p: string) => new URL(import.meta.env.BASE_URL + p, location.href).href;
@@ -90,6 +91,7 @@ export function mount(root: HTMLElement, state: State, api: EditorApi) {
   async function redo() { const sn = redoStack.pop(); if (!sn) { toast(tr('nothingToRedo')); return; } undoStack.push(cur()); await restore(sn); }
 
   const scroll = h('div', { class: 'pdf-scroll', 'data-testid': 'pdf-scroll' });
+  const pagesWrap = h('div', { class: 'pdf-pages', 'data-testid': 'pdf-pages' });
   const banner = h('div', { class: 'banner', style: { display: 'none' } });
   const bottom = h('div', { class: 'bottombar' });
   const formBtn = h('button', { class: 'icon-btn', title: tr('form'), 'aria-label': tr('fillForm'), 'data-testid': 'form-btn', style: { display: 'none' }, onclick: () => openForm() }, '📝');
@@ -104,6 +106,7 @@ export function mount(root: HTMLElement, state: State, api: EditorApi) {
   pageInput.addEventListener('keydown', e => { if (e.key === 'Enter') pageInput.blur(); });
   const zoomLabel = h('button', { class: 'vb-btn', 'data-testid': 'zoom-label', title: tr('fitWidth'), onclick: () => setZoom(zoom === 'width' ? 'page' : 'width') }, '');
   const vb = (icon: string, label: string, testid: string, fn: () => void) => h('button', { class: 'vb-btn', title: label, 'aria-label': label, 'data-testid': testid, onclick: fn }, icon);
+  const readBtn = h('button', { class: 'vb-btn', title: tr('readAloud'), 'aria-label': tr('readAloud'), 'data-testid': 'read-aloud-btn', onclick: () => toggleReadAloud() }, '🔊');
   const viewbar = h('div', { class: 'viewbar', role: 'toolbar' },
     vb('🔍', tr('search'), 'search-btn', () => openSearch()),
     vb('−', tr('zoomOut'), 'zoom-out', () => setZoom(Math.max(0.5, zoomNum() / 1.25))),
@@ -116,6 +119,8 @@ export function mount(root: HTMLElement, state: State, api: EditorApi) {
     vb('📑', tr('bookmarks'), 'outline-btn', () => openOutline()),
     vb('💬', tr('comments'), 'comments-btn', () => openComments()),
     vb('📋', tr('copyText'), 'copy-text-btn', () => openCopyText()),
+    vb('📖', tr('reflowMode'), 'reflow-btn', () => openReader()),
+    readBtn,
     h('button', { class: 'vb-btn vb-text', title: tr('copyPageNow'), 'aria-label': tr('copyPageNow'), 'data-testid': 'copy-page-now', onclick: () => copyCurrentPage() }, '📄 ', tr('copyPageNow')),
     h('button', { class: 'vb-btn vb-text', title: tr('shareText'), 'aria-label': tr('shareText'), 'data-testid': 'share-text-btn', onclick: () => shareTextDialog() }, '📤 ', tr('shareText')),
   );
@@ -177,7 +182,8 @@ export function mount(root: HTMLElement, state: State, api: EditorApi) {
       bindOverlay(v);
       drawAnnots(v);
     }
-    scroll.replaceChildren(...els);
+    pagesWrap.replaceChildren(...els);
+    if (pagesWrap.parentElement !== scroll) scroll.replaceChildren(pagesWrap);
     views.forEach(v => io.observe(v.el));
     pageInput.max = String(state.pages.length);
     pageTotal.textContent = '/ ' + state.pages.length;
@@ -257,7 +263,9 @@ export function mount(root: HTMLElement, state: State, api: EditorApi) {
   root.append(ocrChip);
   const srcHash = new Map<number, Promise<string>>();
   const hashOf = (src: number) => { let p = srcHash.get(src); if (!p) { p = hashBytes(state.srcs[src]); srcHash.set(src, p); } return p; };
-  const ocrKeyOf = (v: PageView) => v.ref.key;
+  // keyed by page and rotation: a rotated page is recognised again in its new orientation
+  const ocrKeyOfRef = (ref: { key: string; rot: number }) => ref.key + ':' + ref.rot;
+  const ocrKeyOf = (v: PageView) => ocrKeyOfRef(v.ref);
 
   /** Groups OCR words into lines (reading order) and returns plain text. */
   function ocrPlainText(words: OcrWord[]): string {
@@ -270,6 +278,19 @@ export function mount(root: HTMLElement, state: State, api: EditorApi) {
     }
     return lines.map(l => l.sort((a, b) => a.x0 - b.x0).map(w => w.text.trim()).filter(Boolean).join(' ')).join('\n');
   }
+
+  function ocrLines(words: OcrWord[]): OcrWord[][] {
+    const ws = [...words].sort((a, b) => (a.y0 + a.y1) / 2 - (b.y0 + b.y1) / 2 || a.x0 - b.x0);
+    const lines: OcrWord[][] = [];
+    for (const w of ws) {
+      const cy = (w.y0 + w.y1) / 2;
+      const line = lines.find(l => { const r = l[0]; const hgt = Math.max(4, r.y1 - r.y0); return Math.abs((r.y0 + r.y1) / 2 - cy) < hgt * 0.6; });
+      if (line) line.push(w); else lines.push([w]);
+    }
+    return lines.map(l => l.sort((a, b) => a.x0 - b.x0));
+  }
+  /** Text exactly as the OCR layer DOM holds it (for search hit positions). */
+  const ocrLayerText = (words: OcrWord[]) => ocrLines(words).map(l => l.map(w => w.text.trim()).join(' ')).join('');
 
   /** Puts OCR words into the page's text layer as transparent, selectable spans. */
   function paintOcr(v: PageView) {
@@ -327,7 +348,7 @@ export function mount(root: HTMLElement, state: State, api: EditorApi) {
     const langs = autoOcrLangs(getLang());
     const ck = ocrCacheKey(await hashOf(v.ref.src), v.ref.index, v.ref.rot, langs);
     const cached = await ocrCacheGet(ck);
-    if (cached) { ocrResults.set(key, cached); const cur = views.find(x => x.ref.key === key); if (cur) paintOcr(cur); return; }
+    if (cached) { ocrResults.set(key, cached); textCache.delete(v.ref.src + ':' + v.ref.index); const cur = views.find(x => ocrKeyOf(x) === key); if (cur) paintOcr(cur); return; }
     ocrQueue.push(v);
     runOcrQueue(langs);
   }
@@ -356,8 +377,9 @@ export function mount(root: HTMLElement, state: State, api: EditorApi) {
           const res: OcrPage = { words, w: c.width, h: c.height, langs: langs.join('+') };
           c.width = c.height = 0;
           ocrResults.set(key, res);
+          textCache.delete(ref.src + ':' + ref.index);
           ocrCacheSet(ocrCacheKey(await hashOf(ref.src), ref.index, ref.rot, langs), res);
-          const now = views.find(x => x.ref.key === key); if (now) paintOcr(now);
+          const now = views.find(x => ocrKeyOf(x) === key); if (now) paintOcr(now);
         } catch (e) { console.error(e); failed = true; ocrChecked.delete(key); }
       }
     } finally {
@@ -442,6 +464,9 @@ export function mount(root: HTMLElement, state: State, api: EditorApi) {
     if (t === undefined) {
       const tc = await (await docs[ref.src].getPage(ref.index + 1)).getTextContent();
       t = (tc.items as any[]).map(it => typeof it.str === 'string' ? cleanText(it.str) : '').join('');
+      const ocr = ocrResults.get(ocrKeyOfRef(ref));
+      // scanned pages: search the recognised words (same order as the OCR text layer)
+      if (ocr && textQuality(t) !== 'ok') t = ocrLayerText(ocr.words);
       textCache.set(k, t);
     }
     return t;
@@ -569,6 +594,7 @@ export function mount(root: HTMLElement, state: State, api: EditorApi) {
     selBtn('💬', tr('comment'), 'mk-comment', () => markup('highlight', true)),
     selBtn('📋', tr('copy'), 'mk-copy', () => { if (selInfo) copyToClipboard(selInfo.text); }),
     selBtn('📤', tr('shareText'), 'mk-share', () => { if (selInfo) shareTextOut(selInfo.text); }),
+    selBtn('🔊', tr('readAloud'), 'mk-read', () => { if (selInfo) readText(selInfo.text); }),
   );
 
   // ---------- annotations ----------
@@ -1097,7 +1123,7 @@ export function mount(root: HTMLElement, state: State, api: EditorApi) {
       out += cleanText(it.str);
       if (it.hasEOL) out += '\n';
     }
-    const ocr = ocrResults.get(ref.key);
+    const ocr = ocrResults.get(ocrKeyOfRef(ref));
     if (ocr && (!out.trim() || textQuality(out) !== 'ok')) out = ocrPlainText(ocr.words);
     const added = (state.annots[ref.key] ?? []).filter(a => a.kind === 'text').map(a => (a as any).text as string);
     return [out.trim(), ...added].filter(Boolean).join('\n');
@@ -1152,6 +1178,106 @@ export function mount(root: HTMLElement, state: State, api: EditorApi) {
   let ctxCache: PdfCtx | null = null;
   const ctxRef = () => ctxCache!;
 
+  // ---------- read aloud (device voices) ----------
+  function readText(text: string) {
+    if (!text.trim()) { offerOcr(); return; }
+    if (!canSpeak() || !speak(text, guessLang(text, getLang()))) toast(tr('noVoice'), 4000);
+  }
+  async function toggleReadAloud() {
+    if (isSpeaking()) { stopSpeaking(); return; }
+    const parts: string[] = [];
+    for (let i = currentPage(); i < state.pages.length; i++) parts.push(await pageText(i));
+    readText(parts.join('\n\n'));
+  }
+  onSpeakingChange(on => { readBtn.textContent = on ? '⏹' : '🔊'; readBtn.title = on ? tr('stopReading') : tr('readAloud'); readBtn.classList.toggle('on', on); readerRead?.(on); });
+  let readerRead: ((on: boolean) => void) | null = null;
+
+  /** Rebuilds paragraphs from page text lines (joins wrapped lines and hyphenated words). */
+  function reflow(text: string): string[] {
+    const paras: string[] = [];
+    let cur = '';
+    for (const raw of text.split('\n')) {
+      const line = raw.replace(/\s+/g, ' ').trim();
+      if (!line) { if (cur) { paras.push(cur); cur = ''; } continue; }
+      if (!cur) cur = line;
+      else if (/[-\u00AD]$/.test(cur) && /^\p{Ll}/u.test(line)) cur = cur.replace(/[-\u00AD]$/, '') + line;
+      else if (/[.!?:;]$/.test(cur) && /^[\p{Lu}\d•–\-]/u.test(line)) { paras.push(cur); cur = line; }
+      else cur += ' ' + line;
+    }
+    if (cur) paras.push(cur);
+    return paras;
+  }
+
+  /** "Prikaz za čitanje": the text of all pages in large, reflowed paragraphs (like Liquid Mode, on the device). */
+  async function openReader() {
+    const size = ((await kvGet<number>('readerSize').catch(() => undefined)) ?? 19) as number;
+    let fs = size;
+    const body = h('div', { class: 'reader-body', dir: 'auto', 'data-testid': 'reader-body' });
+    body.style.fontSize = fs + 'px';
+    const setFs = (d: number) => { fs = Math.max(13, Math.min(34, fs + d)); body.style.fontSize = fs + 'px'; kvSet('readerSize', fs).catch(() => undefined); };
+    const rBtn = h('button', { class: 'vb-btn', 'data-testid': 'reader-read', title: tr('readAloud'), onclick: () => { if (isSpeaking()) stopSpeaking(); else readText(body.innerText); } }, isSpeaking() ? '⏹' : '🔊');
+    readerRead = on => { rBtn.textContent = on ? '⏹' : '🔊'; };
+    const close = () => { readerRead = null; wrap.remove(); };
+    const wrap = h('div', { class: 'reader' + (root.classList.contains('pdf-dark') ? ' dark' : ''), 'data-testid': 'reader', role: 'dialog' },
+      h('div', { class: 'reader-head' },
+        h('button', { class: 'vb-btn', 'aria-label': tr('close'), 'data-testid': 'reader-close', onclick: close }, '✕'),
+        h('strong', { class: 'reader-title' }, api.meta.name),
+        h('button', { class: 'vb-btn', title: tr('textSmaller'), 'aria-label': tr('textSmaller'), 'data-testid': 'reader-smaller', onclick: () => setFs(-2) }, 'A−'),
+        h('button', { class: 'vb-btn', title: tr('textBigger'), 'aria-label': tr('textBigger'), 'data-testid': 'reader-bigger', onclick: () => setFs(2) }, 'A+'),
+        h('button', { class: 'vb-btn', title: tr('readingMode'), onclick: () => wrap.classList.toggle('dark') }, '🌙'),
+        rBtn),
+      body);
+    root.appendChild(wrap);
+    body.append(h('p', { class: 'muted' }, tr('loading')));
+    const out: HTMLElement[] = [];
+    let empty = true;
+    for (let i = 0; i < state.pages.length; i++) {
+      const paras = reflow(await pageText(i));
+      if (paras.length) empty = false;
+      if (state.pages.length > 1) out.push(h('div', { class: 'reader-page' }, tr('pageN', { n: i + 1 })));
+      for (const p of paras) out.push(h('p', {}, p));
+    }
+    body.replaceChildren(...out);
+    if (empty) body.append(h('p', { class: 'muted', 'data-testid': 'reader-empty' }, tr('offerOcr')));
+  }
+
+  // ---------- pinch to zoom (two fingers) ----------
+  {
+    let startDist = 0, ratio = 1, startZoom = 1, focus = { x: 0, y: 0 }, pinching = false;
+    const dist = (t: TouchList) => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+    scroll.addEventListener('touchstart', (e: TouchEvent) => {
+      if (e.touches.length !== 2 || tool !== 'view') return;
+      pinching = true; startDist = dist(e.touches); ratio = 1; startZoom = zoomNum();
+      const r = scroll.getBoundingClientRect();
+      focus = { x: (e.touches[0].clientX + e.touches[1].clientX) / 2 - r.left, y: (e.touches[0].clientY + e.touches[1].clientY) / 2 - r.top };
+      pagesWrap.style.transformOrigin = (focus.x + scroll.scrollLeft) + 'px ' + (focus.y + scroll.scrollTop) + 'px';
+      getSelection()?.removeAllRanges();
+    }, { passive: true });
+    scroll.addEventListener('touchmove', (e: TouchEvent) => {
+      if (!pinching || e.touches.length !== 2) return;
+      e.preventDefault();
+      ratio = Math.max(0.5 / startZoom, Math.min(4 / startZoom, dist(e.touches) / startDist));
+      pagesWrap.style.transform = 'scale(' + ratio + ')';
+    }, { passive: false });
+    const end = async (e: TouchEvent) => {
+      if (!pinching || e.touches.length >= 2) return;
+      pinching = false;
+      const r = ratio;
+      if (Math.abs(r - 1) < 0.04) { pagesWrap.style.transform = ''; return; }
+      const cx = focus.x + scroll.scrollLeft, cy = focus.y + scroll.scrollTop;
+      const oldW = pagesWrap.scrollWidth || 1, oldH = pagesWrap.scrollHeight || 1;
+      const target = startZoom * r;
+      zoom = Math.abs(target - 1) < 0.04 ? 'width' : target;
+      await layout();
+      pagesWrap.style.transform = '';
+      const kx = pagesWrap.scrollWidth / oldW, ky = pagesWrap.scrollHeight / oldH;
+      scroll.scrollLeft = cx * kx - focus.x;
+      scroll.scrollTop = cy * ky - focus.y;
+    };
+    scroll.addEventListener('touchend', end);
+    scroll.addEventListener('touchcancel', end);
+  }
+
   async function openCopyText() {
     let cur = currentPage();
     const area = h('textarea', { class: 'input copy-text', readonly: true, dir: 'auto', 'data-testid': 'copy-text-area', rows: 12 }) as HTMLTextAreaElement;
@@ -1185,7 +1311,23 @@ export function mount(root: HTMLElement, state: State, api: EditorApi) {
     const { loadFonts } = await import('../fonts');
     const f = await loadFonts();
     const annots = withAnnots ? state.annots : {};
-    return savePdf({ srcs: state.srcs, pages: state.pages, pageKeys: state.pages.map(p => p.key), annots, fieldValues: {}, flatten: state.flatten, font: f.regular, rtlFont: f.arabic });
+    let bytes: Uint8Array = await savePdf({ srcs: state.srcs, pages: state.pages, pageKeys: state.pages.map(p => p.key), annots, fieldValues: {}, flatten: state.flatten, font: f.regular, rtlFont: f.arabic });
+    // scanned pages recognised automatically: put the recognised text into the saved PDF too
+    // (invisible, like a scanner's OCR), so the exported file is searchable and copyable everywhere.
+    if (ocrResults.size) {
+      const { addInvisibleText } = await import('../core/pdftools');
+      for (let i = 0; i < state.pages.length; i++) {
+        const res = ocrResults.get(ocrKeyOfRef(state.pages[i]));
+        if (!res || !res.words.length) continue;
+        try {
+          // skip pages that already carry real text (e.g. a file saved before, with the text embedded)
+          const ref = state.pages[i];
+          const tc = await (await docs[ref.src].getPage(ref.index + 1)).getTextContent();
+          if (textQuality((tc.items as any[]).map(it => typeof it.str === 'string' ? it.str : '').join(' ')) === 'ok') continue;
+          bytes = await addInvisibleText(bytes, i, res.words, res.w, res.h, { regular: f.regular, arabic: f.arabic }, 0); } catch (e) { console.warn('OCR text not embedded', e); }
+      }
+    }
+    return bytes;
   }
   /** Replaces the document with new bytes that have the same pages in the same order (annotations kept, optionally shifted). */
   async function replaceDoc(bytes: Uint8Array, shift?: (key: string, i: number) => [number, number] | null) {
@@ -1242,7 +1384,7 @@ export function mount(root: HTMLElement, state: State, api: EditorApi) {
     }
   })();
   return () => {
-    disposed = true; selBar.remove(); annotBar.remove();
+    disposed = true; selBar.remove(); annotBar.remove(); stopSpeaking(); onSpeakingChange(null);
     document.removeEventListener('selectionchange', onSelChange);
     document.removeEventListener('pointerup', endSelecting); document.removeEventListener('pointercancel', endSelecting);
     views.forEach(v => v.textTask?.cancel()); save.flush(); io.disconnect(); window.removeEventListener('resize', onResize); tasks.forEach(t => t.destroy());

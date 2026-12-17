@@ -82,10 +82,11 @@ export function choose<T extends string>(title: string, options: { value: T; lab
   });
 }
 
-export function pickFile(accept: string, multiple = false): Promise<File[]> {
+export function pickFile(accept: string, multiple = false, capture?: 'environment' | 'user'): Promise<File[]> {
   return new Promise(resolve => {
     const input = h('input', { type: 'file', accept, style: { display: 'none' } }) as HTMLInputElement;
     input.multiple = multiple;
+    if (capture) input.setAttribute('capture', capture);
     input.onchange = () => { resolve(Array.from(input.files ?? [])); input.remove(); };
     document.body.appendChild(input);
     input.click();

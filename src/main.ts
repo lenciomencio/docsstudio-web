@@ -26,7 +26,7 @@ export const TYPE_INFO: Record<DocType, { label: string; icon: string; color: st
 };
 
 const app = document.getElementById('app')!;
-export const APP_VERSION = '1.5';
+export const APP_VERSION = '1.6';
 
 function langSwitch() {
   const sel = h('select', { class: 'lang-select', 'data-testid': 'lang-select', 'aria-label': t('language') },
@@ -113,16 +113,32 @@ async function home() {
     const files = await pickFile('.pdf,.docx,.xlsx,.xls,.csv,.ods,.pptx,application/pdf,image/*', true);
     if (files.length) await importFiles(files);
   } }, t('openFile'));
+  // "Skeniraj kamerom": take photos of paper pages -> one PDF; the PDF viewer then recognises the text (OCR) on the device.
+  const scanBtn = h('button', { class: 'btn big scan-btn', 'data-testid': 'scan-doc', onclick: async () => {
+    const shots: File[] = [];
+    for (;;) {
+      const [f] = await pickFile('image/*', false, 'environment');
+      if (f) shots.push(f);
+      if (!shots.length) return;
+      if (!f) break;
+      const { choose } = await import('./ui');
+      const next = await choose(t('scanPageReady', { n: shots.length }), [{ value: 'more', label: '📷 ' + t('scanAnother') }, { value: 'done', label: '✓ ' + t('scanFinish') }]);
+      if (next !== 'more') break;
+    }
+    await importImages(shots);
+  } }, '📷 ' + t('scanDoc'));
+  const filter = h('input', { class: 'recent-filter', type: 'search', placeholder: t('filterFiles'), 'aria-label': t('filterFiles'), 'data-testid': 'recent-filter', style: { display: 'none' } }) as HTMLInputElement;
   const isIos = /iPhone|iPad|iPod/.test(navigator.userAgent);
   const standalone = matchMedia('(display-mode: standalone)').matches || (navigator as any).standalone;
   const page = h('div', { class: 'home' },
     h('header', { class: 'home-head' }, h('div', { class: 'logo' }, 'D'), h('div', {}, h('h1', {}, 'DocsStudio'), h('p', { class: 'muted' }, t('tagline'))), langSwitch()),
-    openBtn,
+    h('div', { class: 'home-actions' }, openBtn, scanBtn),
     h('h2', { class: 'section' }, t('newDocument')),
     h('div', { class: 'new-grid' },
       (['docx', 'xlsx', 'pptx', 'pdf'] as DocType[]).map(ty => h('button', { class: 'new-card', 'data-testid': 'new-' + ty, onclick: () => newOf(ty) }, badge(ty),
         h('span', {}, ty === 'docx' ? t('wordDoc') : ty === 'xlsx' ? t('excelSheet') : ty === 'pptx' ? t('presentation') : t('blankPdf'))))),
     h('h2', { class: 'section' }, t('recentFiles')),
+    filter,
     list,
     isIos && !standalone ? h('div', { class: 'hint' }, h('strong', {}, t('installHintTitle')), t('installHint1'), h('b', {}, t('installHintShare')), t('installHint2'), h('b', {}, t('installHintAdd')), t('installHint3')) : null,
     h('p', { class: 'foot muted' }, t('footer', { v: APP_VERSION })));
@@ -134,6 +150,19 @@ async function home() {
     h('button', { class: 'icon-btn', 'aria-label': t('rename'), onclick: async () => { const n = await ask(t('rename'), { value: m.name }); if (n) { await renameDoc(m.id, n.trim()); home(); } } }, '✎'),
     h('button', { class: 'icon-btn', 'aria-label': t('delete'), onclick: async () => { if (await confirmBox(t('deleteFileTitle'), t('deleteFileText', { name: m.name }))) { await deleteDoc(m.id); home(); } } }, '🗑')))
     : [h('p', { class: 'muted empty' }, t('noFiles'))]));
+  if (recent.length > 3) {
+    const { foldText } = await import('./core/fold');
+    const rows = Array.from(list.querySelectorAll<HTMLElement>('.recent'));
+    const none = h('p', { class: 'muted empty', 'data-testid': 'recent-none', style: { display: 'none' } }, t('noMatches'));
+    list.append(none);
+    filter.style.display = '';
+    filter.oninput = () => {
+      const q = foldText(filter.value.trim());
+      let shown = 0;
+      rows.forEach((r, i) => { const ok = !q || foldText(recent[i].name).includes(q); r.style.display = ok ? '' : 'none'; if (ok) shown++; });
+      none.style.display = shown ? 'none' : '';
+    };
+  }
 }
 
 async function openEditor(id: string) {

@@ -267,3 +267,27 @@ html.android .pdf-page .textLayer, html.android .pdf-page .textLayer :is(span, b
 /* automatic OCR layer for scanned pages */
 .textLayer.ocr-text .ocr-word { color: transparent; position: absolute; white-space: pre; transform-origin: 0% 0%; -webkit-user-select: text; user-select: text; cursor: text; }
 .ocr-chip { position: absolute; left: 50%; bottom: 84px; transform: translateX(-50%); z-index: 6; background: rgba(28,31,38,.88); color: #fff; padding: 6px 14px; border-radius: 18px; font-size: 13px; pointer-events: none; white-space: nowrap; max-width: 92vw; overflow: hidden; text-overflow: ellipsis; }
+
+/* v1.6: pinch zoom wrapper, reading view, find & replace, scan */
+.pdf-pages { transform-origin: 0 0; will-change: auto; }
+.pdf-scroll { touch-action: pan-x pan-y; }
+.vb-btn.on { background: var(--accent, #2563eb); color: #fff; }
+.reader { position: fixed; inset: 0; z-index: 60; display: flex; flex-direction: column; background: #fbf8f1; color: #1d1b16; }
+.reader.dark { background: #15171a; color: #e7e4dc; }
+.reader-head { display: flex; align-items: center; gap: 6px; padding: 8px 10px; padding-top: max(8px, env(safe-area-inset-top)); border-bottom: 1px solid rgba(127,127,127,.25); }
+.reader-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 15px; }
+.reader .vb-btn { color: inherit; }
+.reader-body { flex: 1; overflow: auto; padding: 18px 18px 60px; line-height: 1.6; max-width: 46em; margin: 0 auto; width: 100%; box-sizing: border-box; user-select: text; -webkit-user-select: text; font-family: Georgia, 'Noto Serif', serif; }
+.reader-body p { margin: 0 0 .9em; }
+.reader-page { font: 600 12px system-ui, sans-serif; opacity: .55; margin: 1.4em 0 .6em; text-transform: uppercase; letter-spacing: .05em; }
+.find-bar { display: flex; flex-direction: column; gap: 6px; padding: 6px 8px; border-bottom: 1px solid var(--line, #e5e7eb); background: var(--panel, #f8fafc); }
+.find-row { display: flex; gap: 6px; align-items: center; }
+.find-input { flex: 1; min-width: 0; height: 36px; border: 1px solid var(--line, #d1d5db); border-radius: 8px; padding: 0 10px; font-size: 16px; background: var(--bg, #fff); color: inherit; }
+.find-count { font-size: 12px; opacity: .7; white-space: nowrap; }
+.tb.tb-text { width: auto; padding: 0 8px; font-size: 13px; white-space: nowrap; }
+.home-actions { display: grid; grid-template-columns: 1fr; gap: 8px; }
+.scan-btn { background: var(--panel, #f1f5f9); border: 1px solid var(--line, #d1d5db); }
+.recent-filter { width: 100%; box-sizing: border-box; height: 40px; border: 1px solid var(--line, #d1d5db); border-radius: 10px; padding: 0 12px; font-size: 16px; margin: 0 0 8px; background: var(--bg, #fff); color: inherit; }
+
+::highlight(ds-find) { background: #fde68a; }
+::highlight(ds-find-cur) { background: #f59e0b; color: #000; }

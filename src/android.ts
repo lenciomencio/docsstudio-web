@@ -12,6 +12,12 @@ export interface AndroidBridge {
   /** JSON array of document ids deleted from the native home screen */
   pendingDeletes(): string;
   close(): void;
+  /** v4.3+: copy / share plain text natively */
+  copyText?(text: string): void;
+  shareText?(text: string): void;
+  /** v4.5+: read aloud with Android TextToSpeech; parts = JSON array of strings; calls window.__dsTtsDone(id) when finished */
+  speak?(parts: string, lang: string, id: string): void;
+  stopSpeaking?(): void;
 }
 
 export const bridge: AndroidBridge | undefined = typeof window !== 'undefined' ? (window as any).DocsAndroid : undefined;
