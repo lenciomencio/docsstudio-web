@@ -851,11 +851,13 @@ export function mount(root: HTMLElement, state: State, api: EditorApi) {
     let drawn = false;
     const list = h('div', { class: 'sig-list' });
     const renderSaved = () => list.replaceChildren(...saved.map((src, i) => h('div', { class: 'row' },
-      h('button', { class: 'sig-item', 'aria-label': tr('useSavedSignature'), 'data-testid': 'sig-saved-' + i, onclick: () => { use(src); } }, h('img', { src, alt: tr('toolSign') })),
+      h('button', { class: 'sig-item', 'aria-label': tr('useSavedSignature'), 'data-testid': 'sig-saved-' + i, onclick: () => { place(src); } }, h('img', { src, alt: tr('toolSign') })),
       h('button', { class: 'icon-btn', 'aria-label': tr('deleteSignature'), onclick: async () => { saved.splice(i, 1); await kvSet('signatures', saved); renderSaved(); } }, '🗑'))));
     renderSaved();
     const keep = async (src: string) => { if (!saved.includes(src)) { saved.unshift(src); await kvSet('signatures', saved.slice(0, 6)); } };
     const use = (src: string) => { pendingSig = src; m.close(); setTool('sign'); };
+    // saved signature: one tap puts it on the page in view, already selected for moving / resizing
+    const place = async (src: string) => { m.close(); await placeSignature(src); };
     // typed signature
     const typed = h('input', { class: 'input', type: 'text', placeholder: tr('typeYourName'), 'data-testid': 'sig-type', dir: 'auto' }) as HTMLInputElement;
     const FONTS = ['"Snell Roundhand", "Segoe Script", "Brush Script MT", cursive', '"Bradley Hand", "Comic Sans MS", cursive', 'Georgia, "Times New Roman", serif'];
@@ -888,11 +890,17 @@ export function mount(root: HTMLElement, state: State, api: EditorApi) {
         h('button', { class: 'btn', onclick: () => { fontIdx = (fontIdx + 1) % FONTS.length; refreshPreview(); } }, tr('changeStyle')),
         h('button', { class: 'btn primary', 'data-testid': 'sig-type-use', onclick: async () => { if (!typed.value.trim()) { toast(tr('typeYourName')); return; } const src = typedToPng(); await keep(src); use(src); } }, tr('useSignature'))),
       h('strong', {}, tr('imageSignature')),
+      h('p', { class: 'muted' }, tr('importSignatureHint')),
       h('div', { class: 'row end' }, h('button', { class: 'btn', 'data-testid': 'sig-image', onclick: async () => {
-        const [f] = await pickFile('image/*'); if (!f) return;
-        const { url } = await loadImageScaled(await readAsDataURL(f), 900);
-        const src = await whiteToTransparent(url); await keep(src); use(src);
-      } }, tr('chooseImage')))));
+        const [f] = await pickFile('image/png,image/jpeg,image/*'); if (!f) return;
+        try {
+          const img = await new Promise<HTMLImageElement>((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; readAsDataURL(f).then(u => { i.src = u; }, rej); });
+          const { cleanSignature } = await import('../core/sigclean');
+          const { canvas, inkPixels } = cleanSignature(img);
+          if (!inkPixels) { toast(tr('signatureNotFound'), 3500); return; }
+          await previewImport(canvas.toDataURL('image/png'), async src => { await keep(src); await place(src); });
+        } catch (e) { console.error(e); toast(tr('signatureNotFound'), 3500); }
+      } }, '🖼 ' + tr('importSignature')))));
     requestAnimationFrame(() => {
       const r = canvas.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
       canvas.width = r.width * dpr; canvas.height = r.height * dpr;
@@ -905,6 +913,29 @@ export function mount(root: HTMLElement, state: State, api: EditorApi) {
       const end = () => { last = null; };
       canvas.addEventListener('pointerup', end); canvas.addEventListener('pointercancel', end);
     });
+  }
+  /** Shows the cleaned signature on white and on a grey line before saving it. */
+  function previewImport(src: string, accept: (src: string) => Promise<void>): Promise<void> {
+    return new Promise(resolve => {
+      const pm = modal(tr('importSignature'), h('div', { class: 'stack' },
+        h('div', { class: 'sig-preview', 'data-testid': 'sig-import-preview' }, h('img', { src, alt: tr('toolSign') })),
+        h('div', { class: 'sig-preview sig-preview-line' }, h('img', { src, alt: '' })),
+        h('div', { class: 'row end' },
+          h('button', { class: 'btn', onclick: () => { pm.close(); resolve(); } }, tr('cancel')),
+          h('button', { class: 'btn primary', 'data-testid': 'sig-import-save', onclick: async () => { pm.close(); await accept(src); resolve(); } }, tr('saveAndPlace')))));
+    });
+  }
+  /** Places a signature image on the page currently in view. */
+  async function placeSignature(src: string) {
+    const v = views[currentPage()];
+    if (!v) return;
+    const img = await new Promise<HTMLImageElement>(r => { const i = new Image(); i.onload = () => r(i); i.src = src; });
+    const w = v.dw * 0.3, hh = w * img.naturalHeight / img.naturalWidth;
+    const vis = v.el.getBoundingClientRect(), sr = scroll.getBoundingClientRect();
+    const midY = ((Math.max(vis.top, sr.top) + Math.min(vis.bottom, sr.bottom)) / 2 - vis.top) / vis.height * v.dh;
+    const a: Annot = { id: newId(), kind: 'image', x: (v.dw - w) / 2, y: Math.max(0, Math.min(v.dh - hh, midY - hh / 2)), w, h: hh, src };
+    add(v, a); selectedId = a.id; setTool('view'); drawAnnots(v);
+    toast(tr('signaturePlaced'), 3000);
   }
   async function whiteToTransparent(url: string): Promise<string> {
     const img = await new Promise<HTMLImageElement>((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = url; });

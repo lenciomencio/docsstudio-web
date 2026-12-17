@@ -299,3 +299,8 @@ html.android .pdf-page .textLayer, html.android .pdf-page .textLayer :is(span, b
 .sync-toggle { display: flex; align-items: center; gap: 8px; margin: 8px 0; font-weight: 600; }
 .sync-toggle input { width: 22px; height: 22px; }
 .sync-denied { color: #c62828; font-weight: 600; line-height: 1.45; }
+
+/* imported signature preview */
+.sig-preview { background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 8px; display: flex; justify-content: center; }
+.sig-preview img { max-width: 100%; max-height: 120px; }
+.sig-preview-line { background: linear-gradient(to bottom, #fff 0 70%, #c8c8c8 70% calc(70% + 2px), #fff calc(70% + 2px)); }
