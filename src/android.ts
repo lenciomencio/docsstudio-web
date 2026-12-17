@@ -18,6 +18,12 @@ export interface AndroidBridge {
   /** v4.5+: read aloud with Android TextToSpeech; parts = JSON array of strings; calls window.__dsTtsDone(id) when finished */
   speak?(parts: string, lang: string, id: string): void;
   stopSpeaking?(): void;
+  /** v4.6+: Google Drive sync. true once the Android OAuth client is set up (res/values/google_sync.xml). */
+  googleAuthAvailable?(): boolean;
+  /** Native Google sign-in (Play services, drive.file); answers window.__dsGoogleAuth(id, '{"token","expiresIn"}' | '{"error"}'). */
+  googleAuth?(interactive: boolean, id: string): void;
+  /** Forget a token in Play services (sign-out / rejected account). */
+  googleClearToken?(token: string): void;
 }
 
 export const bridge: AndroidBridge | undefined = typeof window !== 'undefined' ? (window as any).DocsAndroid : undefined;

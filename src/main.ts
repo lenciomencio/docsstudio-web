@@ -1,8 +1,10 @@
 import './style.css';
 import { h, toast, confirmBox, pickFile, ask, fmtSize, closeTopOverlay, closeAllOverlays } from './ui';
 import { LANGS, isLang, t, getLang, setLang, onLangChange, locale, Lang } from './i18n';
-import { listRecent, getMeta, getData, saveDoc, deleteDoc, newId, Meta, DocType, renameDoc, requestPersistence } from './store';
+import { listRecent, getMeta, getData, saveDoc, deleteDoc, newId, Meta, DocType, renameDoc, requestPersistence, cloudAll } from './store';
 import { bridge, base64ToBytes } from './android';
+import { initSync, scheduleSync, ensureLocal } from './sync';
+import { syncChip, finishRedirectSignIn } from './sync/ui';
 
 export interface EditorApi {
   meta: Meta;
@@ -42,6 +44,7 @@ export async function createDoc(type: DocType, name: string, state: unknown) {
   const meta: Meta = { id: newId(), name, type, updated: Date.now() };
   await saveDoc(meta, state);
   bridge?.onSaved(meta.id, meta.name, meta.type);
+  scheduleSync();
   location.hash = '#/edit/' + meta.id;
 }
 
@@ -131,7 +134,7 @@ async function home() {
   const isIos = /iPhone|iPad|iPod/.test(navigator.userAgent);
   const standalone = matchMedia('(display-mode: standalone)').matches || (navigator as any).standalone;
   const page = h('div', { class: 'home' },
-    h('header', { class: 'home-head' }, h('div', { class: 'logo' }, 'D'), h('div', {}, h('h1', {}, 'DocsStudio'), h('p', { class: 'muted' }, t('tagline'))), langSwitch()),
+    h('header', { class: 'home-head' }, h('div', { class: 'logo' }, 'D'), h('div', {}, h('h1', {}, 'DocsStudio'), h('p', { class: 'muted' }, t('tagline'))), syncChip(), langSwitch()),
     h('div', { class: 'home-actions' }, openBtn, scanBtn),
     h('h2', { class: 'section' }, t('newDocument')),
     h('div', { class: 'new-grid' },
@@ -143,12 +146,12 @@ async function home() {
     isIos && !standalone ? h('div', { class: 'hint' }, h('strong', {}, t('installHintTitle')), t('installHint1'), h('b', {}, t('installHintShare')), t('installHint2'), h('b', {}, t('installHintAdd')), t('installHint3')) : null,
     h('p', { class: 'foot muted' }, t('footer', { v: APP_VERSION })));
   app.replaceChildren(page);
-  const recent = await listRecent();
+  const [recent, clouds] = await Promise.all([listRecent(), cloudAll()]);
   list.replaceChildren(...(recent.length ? recent.map(m => h('div', { class: 'recent' },
     h('button', { class: 'recent-open', onclick: () => { location.hash = '#/edit/' + m.id; } }, badge(m.type),
-      h('span', { class: 'recent-text' }, h('strong', {}, m.name), h('small', {}, TYPE_INFO[m.type].label + ' · ' + new Date(m.updated).toLocaleString(locale(), { dateStyle: 'medium', timeStyle: 'short' }) + (m.size ? ' · ' + fmtSize(m.size) : '')))),
+      h('span', { class: 'recent-text' }, h('strong', {}, m.name), h('small', {}, TYPE_INFO[m.type].label + ' · ' + new Date(m.updated).toLocaleString(locale(), { dateStyle: 'medium', timeStyle: 'short' }) + (m.size ? ' · ' + fmtSize(m.size) : '') + (clouds[m.id]?.pending ? ' · ☁️ ' + t('syncCloudOnly') : '')))),
     h('button', { class: 'icon-btn', 'aria-label': t('rename'), onclick: async () => { const n = await ask(t('rename'), { value: m.name }); if (n) { await renameDoc(m.id, n.trim()); home(); } } }, '✎'),
-    h('button', { class: 'icon-btn', 'aria-label': t('delete'), onclick: async () => { if (await confirmBox(t('deleteFileTitle'), t('deleteFileText', { name: m.name }))) { await deleteDoc(m.id); home(); } } }, '🗑')))
+    h('button', { class: 'icon-btn', 'aria-label': t('delete'), onclick: async () => { if (await confirmBox(t('deleteFileTitle'), t('deleteFileText', { name: m.name }))) { await deleteDoc(m.id); scheduleSync(); home(); } } }, '🗑')))
     : [h('p', { class: 'muted empty' }, t('noFiles'))]));
   if (recent.length > 3) {
     const { foldText } = await import('./core/fold');
@@ -166,6 +169,11 @@ async function home() {
 }
 
 async function openEditor(id: string) {
+  if (!(await getMeta(id))) { toast(t('fileNotFound')); location.hash = '#/'; return; }
+  app.replaceChildren(h('div', { class: 'loading' }, t('opening')));
+  const fresh = await ensureLocal(id); // newer version saved on another device -> download it first
+  if (fresh === 'missing') { toast(t('syncNeedsNet'), 4000); location.hash = '#/'; return; }
+  if (fresh === 'old') toast(t('syncOldCopy'), 3500);
   const meta = await getMeta(id);
   if (!meta) { toast(t('fileNotFound')); location.hash = '#/'; return; }
   const state = await getData(id);
@@ -176,8 +184,8 @@ async function openEditor(id: string) {
   app.replaceChildren(root);
   const api: EditorApi = {
     meta,
-    persist: (s) => (saving = saving.then(async () => { try { await saveDoc(meta, s); bridge?.onSaved(meta.id, meta.name, meta.type); } catch (e) { console.error(e); toast(t('saveFailed', { msg: (e as Error).message })); } })),
-    rename: (n) => (saving = saving.then(async () => { meta.name = n; document.title = n + ' · DocsStudio'; await renameDoc(meta.id, n); bridge?.onSaved(meta.id, n, meta.type); })),
+    persist: (s) => (saving = saving.then(async () => { try { await saveDoc(meta, s); bridge?.onSaved(meta.id, meta.name, meta.type); scheduleSync(); } catch (e) { console.error(e); toast(t('saveFailed', { msg: (e as Error).message })); } })),
+    rename: (n) => (saving = saving.then(async () => { meta.name = n; document.title = n + ' · DocsStudio'; await renameDoc(meta.id, n); meta.updated = Date.now(); bridge?.onSaved(meta.id, n, meta.type); scheduleSync(); })),
     back: () => { location.hash = '#/'; },
   };
   cleanup = mount(root, state, api);
@@ -190,10 +198,12 @@ async function route() {
   await saving; // the editor's final save (chained) must land before the document is read again
   const m = /^#\/edit\/(.+)$/.exec(location.hash);
   if (m) await openEditor(decodeURIComponent(m[1]));
-  else if (bridge) { await saving; bridge.close(); }
+  else if (bridge && !androidHome) { await saving; bridge.close(); }
   else await home();
 }
 let saving: Promise<void> = Promise.resolve();
+/** Android: the web home screen (recents incl. documents from Google Drive) was opened from the native app. */
+let androidHome = false;
 
 /** Inside the Android app: language comes from the app, the launch request decides what to open. */
 async function androidBoot() {
@@ -202,10 +212,12 @@ async function androidBoot() {
   const l = bridge.getLang();
   if (isLang(l)) setLang(l);
   try { for (const id of JSON.parse(bridge.pendingDeletes() || '[]')) await deleteDoc(String(id)); } catch (e) { console.error(e); }
+  await initSync(refreshHome);
   const launch = JSON.parse(bridge.getLaunch() || '{}');
   // system back button from the native side
   // back closes an open dialog / reading view first; only then leaves the document
   (window as any).__dsBack = () => { if (closeTopOverlay()) return; if (/^#\/edit\//.test(location.hash)) location.hash = '#/'; else { saving.then(() => bridge!.close()); } };
+  if (launch.mode === 'home') { androidHome = true; await route(); return; }
   if (launch.mode === 'resume' && launch.id) {
     if (await getMeta(launch.id)) { location.hash = '#/edit/' + launch.id; return; }
     toast(t('fileNotFound')); setTimeout(() => bridge!.close(), 1500); return;
@@ -223,8 +235,14 @@ async function androidBoot() {
 
 window.addEventListener('hashchange', route);
 onLangChange(() => { route(); });
+/** Google Drive brought new or changed documents: refresh the recents list if it is on screen and no dialog is open. */
+function refreshHome() {
+  if (/^#\/edit\//.test(location.hash) || (bridge && !androidHome)) return;
+  if (document.querySelector('body > .backdrop')) { setTimeout(refreshHome, 400); return; } // after the dialog closes
+  home();
+}
 if (bridge) { history.replaceState(null, '', location.pathname + location.search); androidBoot().catch(e => { console.error(e); toast(String(e), 4000); }); }
-else route();
+else finishRedirectSignIn().finally(() => { route(); initSync(refreshHome); });
 requestPersistence();
 
 // Files dropped on desktop

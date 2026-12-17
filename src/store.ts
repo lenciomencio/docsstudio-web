@@ -42,15 +42,49 @@ export async function saveDoc(meta: Meta, data: unknown): Promise<void> {
   await tx('data', 'readwrite', s => s.put(data, meta.id));
   await tx('meta', 'readwrite', s => s.put(meta));
 }
+/** Writes a document without touching its timestamp (used by Google Drive sync). data undefined = metadata only. */
+export async function putDoc(meta: Meta, data?: unknown): Promise<void> {
+  if (data !== undefined) await tx('data', 'readwrite', s => s.put(data, meta.id));
+  await tx('meta', 'readwrite', s => s.put(meta));
+}
 export async function renameDoc(id: string, name: string) {
   const m = await getMeta(id);
-  if (m) { m.name = name; await tx('meta', 'readwrite', s => s.put(m)); }
+  // a rename counts as a change, so Google Drive sync sends the new name to the other devices
+  if (m) { m.name = name; m.updated = Date.now(); await tx('meta', 'readwrite', s => s.put(m)); }
 }
+/** Deletes a document. If it was synced to Google Drive, the Drive copy is moved to the Drive trash on the next sync. */
 export async function deleteDoc(id: string) {
+  const c = await cloudGet(id);
+  if (c) {
+    const tombs = (await kvGet<Tomb[]>('cloudTombs')) ?? [];
+    tombs.push({ id, fileId: c.fileId });
+    await kvSet('cloudTombs', tombs);
+  }
+  await removeLocal(id);
+}
+/** Deletes only the local copy (also forgets its sync record). */
+export async function removeLocal(id: string) {
   await tx('meta', 'readwrite', s => s.delete(id));
   await tx('data', 'readwrite', s => s.delete(id));
+  await tx('kv', 'readwrite', s => s.delete('cloud:' + id));
 }
 export const kvGet = <T = any>(k: string) => tx<T | undefined>('kv', 'readonly', s => s.get(k));
 export const kvSet = (k: string, v: unknown) => tx('kv', 'readwrite', s => s.put(v, k));
+
+/** Google Drive sync record of one document. base = local "updated" at the last sync; pending = the local data is missing or older than Drive. */
+export interface CloudRec { fileId: string; version: string; base: number; folder: string; pending?: boolean; pendingVersion?: string; hash?: string }
+export interface Tomb { id: string; fileId: string }
+export const cloudGet = (id: string) => kvGet<CloudRec>('cloud:' + id);
+export const cloudSet = (id: string, c: CloudRec) => kvSet('cloud:' + id, c);
+export async function cloudAll(): Promise<Record<string, CloudRec>> {
+  const range = IDBKeyRange.bound('cloud:', 'cloud:\uffff');
+  const [keys, vals] = await Promise.all([
+    tx<IDBValidKey[]>('kv', 'readonly', s => s.getAllKeys(range)),
+    tx<CloudRec[]>('kv', 'readonly', s => s.getAll(range)),
+  ]);
+  const out: Record<string, CloudRec> = {};
+  (keys ?? []).forEach((k, i) => { out[String(k).slice(6)] = vals[i]; });
+  return out;
+}
 
 export function requestPersistence() { try { navigator.storage?.persist?.(); } catch { /* */ } }

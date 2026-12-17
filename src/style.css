@@ -291,3 +291,11 @@ html.android .pdf-page .textLayer, html.android .pdf-page .textLayer :is(span, b
 
 ::highlight(ds-find) { background: #fde68a; }
 ::highlight(ds-find-cur) { background: #f59e0b; color: #000; }
+
+/* Google Drive sync */
+.sync-chip { font-size: 20px; min-width: 40px; }
+.sync-chip.sync-off { opacity: .45; filter: grayscale(1); }
+.sync-settings .btn { width: 100%; margin-top: 6px; }
+.sync-toggle { display: flex; align-items: center; gap: 8px; margin: 8px 0; font-weight: 600; }
+.sync-toggle input { width: 22px; height: 22px; }
+.sync-denied { color: #c62828; font-weight: 600; line-height: 1.45; }
