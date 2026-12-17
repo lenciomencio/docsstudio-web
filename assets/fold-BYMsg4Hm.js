@@ -1,0 +1,1 @@
+function o(t){const e=t.toLowerCase();if(e==="đ")return"d";const n=e.normalize("NFD").replace(/\p{M}/gu,"");return n.length===1?n:e.length===1?e:t}const r=t=>t.split("").map(o).join("");export{o as foldChar,r as foldText};
