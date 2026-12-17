@@ -8,6 +8,9 @@ import { exportFile } from '../share';
 import type { EditorApi } from '../main';
 import { Annot, PageRef, rotateAnnots, listFields, FieldInfo, savePdf, arrowHead, NOTE_SIZE } from '../core/pdfops';
 import { newId, kvGet, kvSet } from '../store';
+import { getLang } from '../i18n';
+import { autoOcrLangs, textQuality, hashBytes, ocrCacheKey, ocrCacheGet, ocrCacheSet, ocrCanvas, type OcrPage } from '../core/ocr';
+import type { OcrWord } from '../core/pdftools';
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
 const asset = (p: string) => new URL(import.meta.env.BASE_URL + p, location.href).href;
@@ -241,7 +244,129 @@ export function mount(root: HTMLElement, state: State, api: EditorApi) {
       v.text.addEventListener('pointerdown', () => v.text.classList.add('selecting'));
     }
     if (sQuery) highlightPage(v);
+    checkAutoOcr(v).catch(e => console.error(e));
   }
+  // ---------- automatic OCR for scanned pages / pages whose text cannot be decoded ----------
+  // Pages without usable text get recognised on the device (tesseract.js) and the words are placed
+  // as transparent selectable spans, so long-press > Copy works without pressing anything.
+  const ocrResults = new Map<string, OcrPage>();   // page key -> words
+  const ocrChecked = new Set<string>();
+  const ocrQueue: PageView[] = [];
+  let ocrRunning = false;
+  const ocrChip = h('div', { class: 'ocr-chip', 'data-testid': 'ocr-progress', style: { display: 'none' } });
+  root.append(ocrChip);
+  const srcHash = new Map<number, Promise<string>>();
+  const hashOf = (src: number) => { let p = srcHash.get(src); if (!p) { p = hashBytes(state.srcs[src]); srcHash.set(src, p); } return p; };
+  const ocrKeyOf = (v: PageView) => v.ref.key;
+
+  /** Groups OCR words into lines (reading order) and returns plain text. */
+  function ocrPlainText(words: OcrWord[]): string {
+    const ws = [...words].sort((a, b) => (a.y0 + a.y1) / 2 - (b.y0 + b.y1) / 2 || a.x0 - b.x0);
+    const lines: OcrWord[][] = [];
+    for (const w of ws) {
+      const cy = (w.y0 + w.y1) / 2;
+      const line = lines.find(l => { const r = l[0]; const hgt = Math.max(4, r.y1 - r.y0); return Math.abs((r.y0 + r.y1) / 2 - cy) < hgt * 0.6; });
+      if (line) line.push(w); else lines.push([w]);
+    }
+    return lines.map(l => l.sort((a, b) => a.x0 - b.x0).map(w => w.text.trim()).filter(Boolean).join(' ')).join('\n');
+  }
+
+  /** Puts OCR words into the page's text layer as transparent, selectable spans. */
+  function paintOcr(v: PageView) {
+    const res = ocrResults.get(ocrKeyOf(v));
+    if (!res || !v.el.clientWidth) return;
+    const cssW = v.el.clientWidth, cssH = v.el.clientHeight;
+    v.text.replaceChildren();
+    v.text.classList.add('ocr-text');
+    const ws = [...res.words].sort((a, b) => (a.y0 + a.y1) / 2 - (b.y0 + b.y1) / 2 || a.x0 - b.x0);
+    const lines: OcrWord[][] = [];
+    for (const w of ws) {
+      const cy = (w.y0 + w.y1) / 2;
+      const line = lines.find(l => { const r = l[0]; const hgt = Math.max(4, r.y1 - r.y0); return Math.abs((r.y0 + r.y1) / 2 - cy) < hgt * 0.6; });
+      if (line) line.push(w); else lines.push([w]);
+    }
+    lines.forEach((line, li) => {
+      if (li) v.text.appendChild(h('br'));
+      line.sort((a, b) => a.x0 - b.x0).forEach((w, wi) => {
+        const fh = Math.max(1, (w.y1 - w.y0) / res.h * cssH);
+        const span = h('span', { class: 'ocr-word' }, w.text.trim());
+        span.style.left = (w.x0 / res.w * cssW) + 'px';
+        span.style.top = (w.y0 / res.h * cssH) + 'px';
+        span.style.fontSize = fh + 'px';
+        span.style.lineHeight = fh + 'px';
+        v.text.appendChild(span);
+        // stretch the word to the recognised width so selection covers it exactly
+        const want = (w.x1 - w.x0) / res.w * cssW;
+        const got = span.getBoundingClientRect().width;
+        if (got > 0 && want > 0) span.style.transform = 'scaleX(' + (want / got) + ')';
+        if (wi < line.length - 1) v.text.appendChild(document.createTextNode(' '));
+      });
+    });
+    v.text.dataset.ocr = '1';
+    v.text.appendChild(h('div', { class: 'endOfContent' }));
+  }
+
+  async function checkAutoOcr(v: PageView) {
+    const key = ocrKeyOf(v);
+    if (ocrResults.has(key)) { paintOcr(v); return; }
+    if (ocrChecked.has(key) || disposed) return;
+    ocrChecked.add(key);
+    const page = await docs[v.ref.src].getPage(v.ref.index + 1);
+    const tc = await page.getTextContent();
+    const text = (tc.items as any[]).map(it => typeof it.str === 'string' ? it.str : '').join(' ');
+    const q = textQuality(text);
+    if (q === 'ok') return;
+    // a page with no text and no image (blank page) does not need OCR
+    if (q === 'none') {
+      const ops = await page.getOperatorList();
+      const imgOps = new Set([pdfjs.OPS.paintImageXObject, pdfjs.OPS.paintInlineImageXObject, pdfjs.OPS.paintImageMaskXObject, (pdfjs.OPS as any).paintImageXObjectRepeat, (pdfjs.OPS as any).paintInlineImageXObjectGroup].filter(x => x != null));
+      const hasImage = ops.fnArray.some((f: number) => imgOps.has(f));
+      const hasPaths = ops.fnArray.filter((f: number) => f === pdfjs.OPS.constructPath || f === (pdfjs.OPS as any).fill || f === (pdfjs.OPS as any).stroke).length > 40;
+      if (!hasImage && !hasPaths) return;
+    }
+    const langs = autoOcrLangs(getLang());
+    const ck = ocrCacheKey(await hashOf(v.ref.src), v.ref.index, v.ref.rot, langs);
+    const cached = await ocrCacheGet(ck);
+    if (cached) { ocrResults.set(key, cached); const cur = views.find(x => x.ref.key === key); if (cur) paintOcr(cur); return; }
+    ocrQueue.push(v);
+    runOcrQueue(langs);
+  }
+
+  async function runOcrQueue(langs: string[]) {
+    if (ocrRunning) return;
+    ocrRunning = true;
+    let failed = false;
+    try {
+      while (ocrQueue.length && !disposed) {
+        // prefer the page on screen
+        const cur = currentPage();
+        ocrQueue.sort((a, b) => Math.abs(views.indexOf(a) - cur) - Math.abs(views.indexOf(b) - cur));
+        const v = ocrQueue.shift()!;
+        const key = ocrKeyOf(v);
+        if (ocrResults.has(key)) continue;
+        const total = ocrQueue.length + 1;
+        ocrChip.style.display = '';
+        ocrChip.textContent = tr('ocrAuto', { n: views.indexOf(v) + 1 }) + (total > 1 ? ' (' + total + ')' : '');
+        try {
+          const ref = v.ref;
+          const { dw, dh } = await pageDims(views.indexOf(v) >= 0 ? views.indexOf(v) : 0);
+          const scale = Math.min(3, 2200 / Math.max(dw, dh));
+          const c = await renderToCanvas(docs[ref.src], ref.index + 1, Math.max(scale, 1.5), ref.rot);
+          const words = await ocrCanvas(c, langs, (p, st) => { if (/recognizing/.test(st)) ocrChip.textContent = tr('ocrAuto', { n: views.indexOf(v) + 1 }) + ' ' + Math.round(p * 100) + '%'; });
+          const res: OcrPage = { words, w: c.width, h: c.height, langs: langs.join('+') };
+          c.width = c.height = 0;
+          ocrResults.set(key, res);
+          ocrCacheSet(ocrCacheKey(await hashOf(ref.src), ref.index, ref.rot, langs), res);
+          const now = views.find(x => x.ref.key === key); if (now) paintOcr(now);
+        } catch (e) { console.error(e); failed = true; ocrChecked.delete(key); }
+      }
+    } finally {
+      ocrRunning = false;
+      ocrChip.style.display = 'none';
+      if (failed && !disposed) toast(tr('ocrAutoFailed'), 5000);
+    }
+  }
+
   const endSelecting = () => { for (const v of views) { v.text.classList.remove('selecting'); const e = v.text.querySelector<HTMLElement>('.endOfContent'); if (e) { e.style.width = ''; e.style.height = ''; } } };
   document.addEventListener('pointerup', endSelecting);
   document.addEventListener('pointercancel', endSelecting);
@@ -972,6 +1097,8 @@ export function mount(root: HTMLElement, state: State, api: EditorApi) {
       out += cleanText(it.str);
       if (it.hasEOL) out += '\n';
     }
+    const ocr = ocrResults.get(ref.key);
+    if (ocr && (!out.trim() || textQuality(out) !== 'ok')) out = ocrPlainText(ocr.words);
     const added = (state.annots[ref.key] ?? []).filter(a => a.kind === 'text').map(a => (a as any).text as string);
     return [out.trim(), ...added].filter(Boolean).join('\n');
   }

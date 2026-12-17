@@ -263,3 +263,7 @@ textarea.copy-text { width: 100%; min-height: 220px; font: inherit; -webkit-user
 
 .vb-btn.vb-text { font-size: 13px; font-weight: 600; padding: 0 10px; background: var(--accent-soft); margin-inline-start: 2px; }
 html.android .pdf-page .textLayer, html.android .pdf-page .textLayer :is(span, br) { -webkit-user-select: text; user-select: text; -webkit-touch-callout: default; }
+
+/* automatic OCR layer for scanned pages */
+.textLayer.ocr-text .ocr-word { color: transparent; position: absolute; white-space: pre; transform-origin: 0% 0%; -webkit-user-select: text; user-select: text; cursor: text; }
+.ocr-chip { position: absolute; left: 50%; bottom: 84px; transform: translateX(-50%); z-index: 6; background: rgba(28,31,38,.88); color: #fff; padding: 6px 14px; border-radius: 18px; font-size: 13px; pointer-events: none; white-space: nowrap; max-width: 92vw; overflow: hidden; text-overflow: ellipsis; }
