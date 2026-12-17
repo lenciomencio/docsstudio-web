@@ -93,8 +93,12 @@ async function syncNow(page: Page) {
 }
 const docContent = (drive: FakeDrive, name: RegExp) => { const f = drive.docs().find(d => name.test(d.name)); return f ? JSON.parse(f.content) : null; };
 
-test('sync is hidden without a client ID', async ({ page }) => {
+test('v1.7: sync is offered with the real client ID, and hidden if the ID is a placeholder', async ({ page }) => {
   await page.goto('/');
+  await expect(page.getByTestId('new-docx')).toBeVisible();
+  await expect(page.getByTestId('sync-chip')).toBeVisible();
+  await page.addInitScript(() => { (window as any).__DS_GOOGLE_CONFIG__ = { WEB_CLIENT_ID: 'PASTE_WEB_CLIENT_ID_HERE.apps.googleusercontent.com' }; });
+  await page.reload();
   await expect(page.getByTestId('new-docx')).toBeVisible();
   await expect(page.getByTestId('sync-chip')).toHaveCount(0);
 });

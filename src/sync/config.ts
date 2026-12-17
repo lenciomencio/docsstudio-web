@@ -8,7 +8,7 @@
 import { bridge } from '../android';
 
 export const GOOGLE_SYNC = {
-  WEB_CLIENT_ID: 'PASTE_WEB_CLIENT_ID_HERE.apps.googleusercontent.com',
+  WEB_CLIENT_ID: '924183146730-fhurmb16v229mtkeink0f2nuqvc1b8q8.apps.googleusercontent.com',
   /** Nobody else can use sync: any other Google account is signed out right after sign-in. */
   ALLOWED_EMAIL: 'darioperic@gmail.com',
 };

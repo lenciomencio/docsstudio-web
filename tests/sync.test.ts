@@ -20,8 +20,12 @@ describe('sync config: only one Google account', () => {
   it('asks only for drive.file + openid + email', () => {
     expect(SCOPES.split(' ').sort()).toEqual(['email', 'https://www.googleapis.com/auth/drive.file', 'openid']);
   });
-  it('stays hidden while the client ID is still the placeholder', () => {
+  it('uses the real web client ID (v1.7); a placeholder would hide sync', () => {
+    expect(GOOGLE_SYNC.WEB_CLIENT_ID).toBe('924183146730-fhurmb16v229mtkeink0f2nuqvc1b8q8.apps.googleusercontent.com');
+    expect(webClientId()).toBe(GOOGLE_SYNC.WEB_CLIENT_ID);
+    (globalThis as any).window = { __DS_GOOGLE_CONFIG__: { WEB_CLIENT_ID: 'PASTE_WEB_CLIENT_ID_HERE.apps.googleusercontent.com' } };
     expect(webClientId()).toBe('');
+    delete (globalThis as any).window;
   });
 });
 
