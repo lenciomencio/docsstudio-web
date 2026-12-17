@@ -1,7 +1,7 @@
 import { t as tr } from '../i18n';
 import * as pdfjs from 'pdfjs-dist/legacy/build/pdf.mjs';
 import workerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
-import { h, s, debounce, modal, ask, toast, pickFile, confirmBox, choose, readAsDataURL, loadImageScaled } from '../ui';
+import { h, s, debounce, modal, ask, toast, pickFile, confirmBox, choose, readAsDataURL, loadImageScaled, registerReader, unregisterReader, closeAllOverlays } from '../ui';
 import { bridge } from '../android';
 import { topbar } from './common';
 import { exportFile } from '../share';
@@ -1217,7 +1217,7 @@ export function mount(root: HTMLElement, state: State, api: EditorApi) {
     const setFs = (d: number) => { fs = Math.max(13, Math.min(34, fs + d)); body.style.fontSize = fs + 'px'; kvSet('readerSize', fs).catch(() => undefined); };
     const rBtn = h('button', { class: 'vb-btn', 'data-testid': 'reader-read', title: tr('readAloud'), onclick: () => { if (isSpeaking()) stopSpeaking(); else readText(body.innerText); } }, isSpeaking() ? '⏹' : '🔊');
     readerRead = on => { rBtn.textContent = on ? '⏹' : '🔊'; };
-    const close = () => { readerRead = null; wrap.remove(); };
+    const close = () => { readerRead = null; wrap.remove(); unregisterReader(wrap); };
     const wrap = h('div', { class: 'reader' + (root.classList.contains('pdf-dark') ? ' dark' : ''), 'data-testid': 'reader', role: 'dialog' },
       h('div', { class: 'reader-head' },
         h('button', { class: 'vb-btn', 'aria-label': tr('close'), 'data-testid': 'reader-close', onclick: close }, '✕'),
@@ -1228,6 +1228,7 @@ export function mount(root: HTMLElement, state: State, api: EditorApi) {
         rBtn),
       body);
     root.appendChild(wrap);
+    registerReader(wrap, close);
     body.append(h('p', { class: 'muted' }, tr('loading')));
     const out: HTMLElement[] = [];
     let empty = true;
@@ -1384,7 +1385,7 @@ export function mount(root: HTMLElement, state: State, api: EditorApi) {
     }
   })();
   return () => {
-    disposed = true; selBar.remove(); annotBar.remove(); stopSpeaking(); onSpeakingChange(null);
+    disposed = true; selBar.remove(); annotBar.remove(); closeAllOverlays(); root.querySelectorAll('.reader').forEach(r => r.remove()); stopSpeaking(); onSpeakingChange(null);
     document.removeEventListener('selectionchange', onSelChange);
     document.removeEventListener('pointerup', endSelecting); document.removeEventListener('pointercancel', endSelecting);
     views.forEach(v => v.textTask?.cancel()); save.flush(); io.disconnect(); window.removeEventListener('resize', onResize); tasks.forEach(t => t.destroy());

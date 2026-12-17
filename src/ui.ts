@@ -36,13 +36,105 @@ export function toast(msg: string, ms = 2200) {
   setTimeout(() => { t.classList.remove('show'); setTimeout(() => t.remove(), 300); }, ms);
 }
 
+// ---------- overlays (dialogs) ----------
+// Every dialog registers how to close it, so the Android back button, leaving the editor, or a
+// dialog whose panel is not on screen can never leave a dimmed layer that swallows taps.
+type Overlay = { el: HTMLElement; close: () => void };
+const overlays: Overlay[] = [];
+const panelOf = (el: HTMLElement) => el.querySelector<HTMLElement>(':scope > .modal, :scope > .reader-head');
+/** True when the dialog panel is actually visible inside the screen. */
+function panelVisible(el: HTMLElement): boolean {
+  if (!el.isConnected) return false;
+  const p = el.classList.contains('reader') ? el : panelOf(el);
+  if (!p) return false;
+  const cs = getComputedStyle(p);
+  if (cs.display === 'none' || cs.visibility === 'hidden') return false;
+  const r = p.getBoundingClientRect();
+  const vv = window.visualViewport;
+  const top = vv ? vv.offsetTop : 0, left = vv ? vv.offsetLeft : 0;
+  const vh = vv ? vv.height : innerHeight, vw = vv ? vv.width : innerWidth;
+  const visH = Math.min(r.bottom, top + vh) - Math.max(r.top, top);
+  const visW = Math.min(r.right, left + vw) - Math.max(r.left, left);
+  return r.height > 0 && visH >= Math.min(40, r.height) && visW > 0;
+}
+/** Keeps a fixed overlay exactly over the visible part of the screen (keyboard, zoom, offset viewport). */
+function fitOverlay(el: HTMLElement) {
+  const vv = window.visualViewport;
+  if (!vv) return;
+  if (Math.abs(vv.scale - 1) < 0.01 && vv.offsetTop === 0 && vv.offsetLeft === 0 && Math.abs(vv.height - innerHeight) < 2) {
+    el.style.top = el.style.left = el.style.width = el.style.height = '';
+    return;
+  }
+  el.style.top = vv.offsetTop + 'px'; el.style.left = vv.offsetLeft + 'px';
+  el.style.width = vv.width + 'px'; el.style.height = vv.height + 'px';
+  el.style.bottom = 'auto'; el.style.right = 'auto';
+}
+const openedAt = new WeakMap<HTMLElement, number>();
+function registerOverlay(el: HTMLElement, close: () => void) {
+  overlays.push({ el, close });
+  openedAt.set(el, performance.now());
+  fitOverlay(el);
+  // a dialog that is open but cannot be seen (panel missing / off screen) is closed instead of blocking the app
+  const check = () => { if (!el.isConnected) return; fitOverlay(el); if (!panelVisible(el)) { console.warn('closing invisible dialog'); close(); } };
+  setTimeout(check, 700);
+  setTimeout(check, 2500);
+}
+function unregisterOverlay(el: HTMLElement) {
+  const i = overlays.findIndex(o => o.el === el);
+  if (i >= 0) overlays.splice(i, 1);
+}
+/** Removes overlays that are no longer in the page, and closes ones whose panel is not visible. */
+export function sweepOverlays() {
+  for (const o of [...overlays]) if (!o.el.isConnected) unregisterOverlay(o.el);
+  // overlays left in the DOM without a registration (should not happen) are removed too
+  document.querySelectorAll<HTMLElement>('body > .backdrop, .reader').forEach(el => { if (!overlays.some(o => o.el === el)) el.remove(); });
+  for (const o of [...overlays]) if (!panelVisible(o.el)) o.close();
+}
+/** Closes the topmost dialog / reading view. Returns true if something was closed. */
+export function closeTopOverlay(): boolean {
+  sweepOverlays();
+  const top = overlays[overlays.length - 1];
+  if (!top) return false;
+  top.close();
+  return true;
+}
+export function closeAllOverlays() {
+  for (const o of [...overlays].reverse()) o.close();
+  overlays.length = 0;
+  document.querySelectorAll('body > .backdrop, .reader').forEach(el => el.remove());
+}
+export function registerReader(el: HTMLElement, close: () => void) { registerOverlay(el, close); }
+export function unregisterReader(el: HTMLElement) { unregisterOverlay(el); }
+if (typeof window !== 'undefined') {
+  const refit = () => { for (const o of overlays) fitOverlay(o.el); };
+  window.visualViewport?.addEventListener('resize', refit);
+  window.visualViewport?.addEventListener('scroll', refit);
+  window.addEventListener('resize', refit);
+  // safety net: a tap while a dialog is open whose panel is not visible closes it, so taps are never lost for good
+  document.addEventListener('pointerdown', () => {
+    if (!overlays.length && !document.querySelector('body > .backdrop, .reader')) return;
+    setTimeout(() => {
+      document.querySelectorAll<HTMLElement>('body > .backdrop, .reader').forEach(el => { if (!overlays.some(o => o.el === el)) el.remove(); });
+      for (const o of [...overlays]) if (o.el.isConnected && performance.now() - (openedAt.get(o.el) ?? 0) > 400 && !panelVisible(o.el)) o.close();
+    }, 0);
+  }, true);
+  document.addEventListener('keydown', e => { if (e.key === 'Escape' && overlays.length) closeTopOverlay(); });
+}
+
 export function modal(title: string, body: Child, opts: { wide?: boolean; onClose?: () => void } = {}) {
-  const close = () => { wrap.remove(); opts.onClose?.(); };
+  let closed = false;
+  const close = () => { if (closed) return; closed = true; wrap.remove(); unregisterOverlay(wrap); opts.onClose?.(); };
   const panel = h('div', { class: 'modal' + (opts.wide ? ' wide' : ''), role: 'dialog', 'aria-label': title },
     h('div', { class: 'modal-head' }, h('h2', {}, title), h('button', { class: 'icon-btn', 'aria-label': t('close'), onclick: close }, '✕')),
     h('div', { class: 'modal-body' }, body));
-  const wrap = h('div', { class: 'backdrop', onclick: (e: Event) => { if (e.target === wrap) close(); } }, panel);
+  const wrap = h('div', { class: 'backdrop' }, panel);
+  // pointerdown (not click): closes even when the WebView does not turn the touch into a click
+  let downOnWrap = false;
+  wrap.addEventListener('pointerdown', (e: Event) => { downOnWrap = e.target === wrap; });
+  wrap.addEventListener('click', (e: Event) => { if (e.target === wrap || downOnWrap) close(); });
+  wrap.addEventListener('pointerup', (e: Event) => { if (downOnWrap && e.target === wrap) close(); });
   document.body.appendChild(wrap);
+  registerOverlay(wrap, close);
   return { close, panel, wrap };
 }
 

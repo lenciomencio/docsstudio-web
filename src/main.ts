@@ -1,5 +1,5 @@
 import './style.css';
-import { h, toast, confirmBox, pickFile, ask, fmtSize } from './ui';
+import { h, toast, confirmBox, pickFile, ask, fmtSize, closeTopOverlay, closeAllOverlays } from './ui';
 import { LANGS, isLang, t, getLang, setLang, onLangChange, locale, Lang } from './i18n';
 import { listRecent, getMeta, getData, saveDoc, deleteDoc, newId, Meta, DocType, renameDoc, requestPersistence } from './store';
 import { bridge, base64ToBytes } from './android';
@@ -26,7 +26,7 @@ export const TYPE_INFO: Record<DocType, { label: string; icon: string; color: st
 };
 
 const app = document.getElementById('app')!;
-export const APP_VERSION = '1.6';
+export const APP_VERSION = '1.6.1';
 
 function langSwitch() {
   const sel = h('select', { class: 'lang-select', 'data-testid': 'lang-select', 'aria-label': t('language') },
@@ -185,6 +185,7 @@ async function openEditor(id: string) {
 
 async function route() {
   try { if (typeof cleanup === 'function') cleanup(); } catch (e) { console.error(e); }
+  closeAllOverlays(); // dialogs live on <body>: never leave one behind when the screen changes
   cleanup = undefined;
   await saving; // the editor's final save (chained) must land before the document is read again
   const m = /^#\/edit\/(.+)$/.exec(location.hash);
@@ -203,7 +204,8 @@ async function androidBoot() {
   try { for (const id of JSON.parse(bridge.pendingDeletes() || '[]')) await deleteDoc(String(id)); } catch (e) { console.error(e); }
   const launch = JSON.parse(bridge.getLaunch() || '{}');
   // system back button from the native side
-  (window as any).__dsBack = () => { if (/^#\/edit\//.test(location.hash)) location.hash = '#/'; else { saving.then(() => bridge!.close()); } };
+  // back closes an open dialog / reading view first; only then leaves the document
+  (window as any).__dsBack = () => { if (closeTopOverlay()) return; if (/^#\/edit\//.test(location.hash)) location.hash = '#/'; else { saving.then(() => bridge!.close()); } };
   if (launch.mode === 'resume' && launch.id) {
     if (await getMeta(launch.id)) { location.hash = '#/edit/' + launch.id; return; }
     toast(t('fileNotFound')); setTimeout(() => bridge!.close(), 1500); return;

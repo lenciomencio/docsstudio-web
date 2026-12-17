@@ -53,7 +53,7 @@ textarea.input { resize: vertical; }
 
 /* Modal / toast */
 .backdrop { position: fixed; inset: 0; background: rgba(15, 18, 25, .45); display: flex; align-items: flex-end; justify-content: center; z-index: 50; }
-.modal { background: var(--panel); width: 100%; max-width: 520px; max-height: 88vh; border-radius: 18px 18px 0 0; display: flex; flex-direction: column; padding-bottom: var(--bottom); animation: up .18s ease-out; }
+.modal { background: var(--panel); width: 100%; max-width: 520px; max-height: 88%; border-radius: 18px 18px 0 0; display: flex; flex-direction: column; padding-bottom: var(--bottom); animation: up .18s ease-out; }
 .modal.wide { max-width: 900px; }
 @media (min-width: 700px) { .backdrop { align-items: center; } .modal { border-radius: 18px; } }
 @keyframes up { from { transform: translateY(30px); opacity: 0; } }
