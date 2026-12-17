@@ -88,3 +88,27 @@ describe('sync plan', () => {
     expect(a).toEqual([expect.objectContaining({ kind: 'stub', remote: expect.objectContaining({ fileId: 'f2' }) })]);
   });
 });
+
+import { hasDriveScope } from '../src/sync/auth';
+import { exportName, EXPORT_MIME } from '../src/sync/exportcopy';
+
+describe('granted Drive scope check', () => {
+  it('detects a token without drive.file', () => {
+    expect(hasDriveScope('openid https://www.googleapis.com/auth/userinfo.email')).toBe(false);
+    expect(hasDriveScope(['openid', 'email'])).toBe(false);
+    expect(hasDriveScope('https://www.googleapis.com/auth/drive.file openid email')).toBe(true);
+    expect(hasDriveScope(['openid', 'https://www.googleapis.com/auth/drive.file'])).toBe(true);
+    expect(hasDriveScope(undefined)).toBeNull();
+    expect(hasDriveScope('')).toBeNull();
+  });
+});
+
+describe('openable Drive copies', () => {
+  it('keeps the document name and adds the extension once', () => {
+    expect(exportName({ name: 'AMK Zeugnis_compressed', type: 'pdf' })).toBe('AMK Zeugnis_compressed.pdf');
+    expect(exportName({ name: 'AMK Zeugnis_compressed.pdf', type: 'pdf' })).toBe('AMK Zeugnis_compressed.pdf');
+    expect(exportName({ name: 'Ugovor', type: 'docx' })).toBe('Ugovor.docx');
+    expect(exportName({ name: 'a/b', type: 'xlsx' })).toBe('a-b.xlsx');
+    expect(EXPORT_MIME.pdf).toBe('application/pdf');
+  });
+});

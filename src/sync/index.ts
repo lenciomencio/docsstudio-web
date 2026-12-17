@@ -4,12 +4,27 @@
 import { listRecent, getMeta, getData, putDoc, removeLocal, kvGet, kvSet, cloudAll, cloudGet, cloudSet, newId, Meta, Tomb, CloudRec } from '../store';
 import { t } from '../i18n';
 import { syncConfigured } from './config';
-import { Drive, AuthNeeded } from './drive';
-import { getToken, forgetToken } from './auth';
+import { Drive, AuthNeeded, HttpError } from './drive';
+import { getToken, forgetToken, rejectTokenWithoutDrive, NoDriveScopeError } from './auth';
 import { plan, isDirty, LocalDoc, RemoteDoc } from './plan';
 import { encodeDoc, decodeDoc, encodeState, driveName, conflictName, contentHash } from './codec';
+import { buildExport, exportName, EXPORT_MIME } from './exportcopy';
 
-export type Status = 'hidden' | 'off' | 'ok' | 'busy' | 'offline' | 'error' | 'auth';
+/** 'scope' = signed in, but Google did not give the Drive permission (tap to sign in again). */
+export type Status = 'hidden' | 'off' | 'ok' | 'busy' | 'offline' | 'error' | 'auth' | 'scope';
+
+/** Short, friendly description of a sync error: never the raw JSON Google returns. */
+export function friendlyError(e: unknown): string {
+  if (e instanceof HttpError) {
+    if (e.status === 403 && /insufficient|ACCESS_TOKEN_SCOPE/i.test(e.body)) return t('syncNoDriveScope');
+    if (e.status === 403 && /accessNotConfigured|SERVICE_DISABLED|has not been used/i.test(e.body)) return t('syncErrApiOff');
+    if (e.status === 403 && /storageQuotaExceeded/i.test(e.body)) return t('syncErrQuota');
+    if (e.status === 403) return t('syncErrDenied');
+    if (e.status === 429 || e.status >= 500) return t('syncErrBusy', { code: e.status });
+    return t('syncErrHttp', { code: e.status });
+  }
+  return t('syncErrOther');
+}
 let status: Status = 'hidden';
 let detail = '';
 let pendingCount = 0;
@@ -56,6 +71,9 @@ export function scheduleSync(ms = 2500) {
 }
 
 let running: Promise<void> | null = null;
+let scopeLost = false;
+/** After a successful interactive sign-in the Drive permission was checked again. */
+export function clearScopeLost() { scopeLost = false; }
 let again = false;
 export function syncNow(): Promise<void> {
   if (running) { again = true; return running; }
@@ -78,20 +96,25 @@ async function runOnce() {
   if (!navigator.onLine) { setStatus('offline'); return; }
   setStatus('busy');
   try {
-    if (!(await token())) { setStatus('auth'); return; }
+    if (!(await token())) { setStatus(scopeLost ? 'scope' : 'auth'); return; }
     const changed = await syncPass();
     pendingCount = await countPending();
     await kvSet('syncLast', Date.now());
     setStatus('ok');
     if (changed) onChanged();
   } catch (e) {
-    if (e instanceof AuthNeeded) {
+    if (e instanceof NoDriveScopeError || (e instanceof HttpError && e.status === 403 && /insufficient|ACCESS_TOKEN_SCOPE/i.test(e.body))) {
+      // token without the Drive permission: throw it away (also on Google) so the next sign-in asks for Drive again
+      await rejectTokenWithoutDrive();
+      scopeLost = true;
+      setStatus('scope');
+    } else if (e instanceof AuthNeeded) {
       await forgetToken();
       // Android renews the token silently; browsers need a tap on ⚠️ / "Sign in"
       if (await token().catch(() => null)) { again = true; setStatus('busy'); return; }
       setStatus('auth');
     } else if (!navigator.onLine || e instanceof TypeError) setStatus('offline', String((e as Error).message || e));
-    else setStatus('error', String((e as Error).message || e));
+    else { console.error(e); setStatus('error', friendlyError(e)); }
   }
 }
 
@@ -101,6 +124,9 @@ async function syncPass(): Promise<boolean> {
   const folder = await drive.ensureFolder(await kvGet<string>('syncFolder'));
   await kvSet('syncFolder', folder);
   const files = await drive.list(folder);
+  const exports = await drive.listExports(folder).catch(e => { if (e instanceof AuthNeeded) throw e; return []; });
+  const exportByDoc = new Map<string, typeof exports>();
+  for (const x of exports) { const k = x.appProperties?.dsId; if (k) exportByDoc.set(k, [...(exportByDoc.get(k) || []), x]); }
   const [metas, clouds] = await Promise.all([listRecent(), cloudAll()]);
   const tombs = (await kvGet<Tomb[]>('cloudTombs')) ?? [];
   const local: LocalDoc[] = metas.map(m => ({ meta: m, cloud: clouds[m.id] }));
@@ -126,7 +152,44 @@ async function syncPass(): Promise<boolean> {
       if (fileId && e?.status === 404) f = await drive.upload(undefined, { ...md, parents: [folder], mimeType: 'application/json' }, body);
       else throw e;
     }
-    await cloudSet(id, { fileId: f.id, version: String(f.version), base: meta.updated, folder, hash });
+    const old = clouds[id] ?? (await cloudGet(id));
+    await cloudSet(id, { fileId: f.id, version: String(f.version), base: meta.updated, folder, hash, exportId: old?.exportId, exportHash: old?.exportHash, exportName: old?.exportName });
+    await syncExport(id, hash);
+  };
+  /**
+   * Openable copy next to the .docsstudio.json (export only). Updates the existing Drive file instead of
+   * creating a new one; a failure here never blocks the sync of the document itself.
+   */
+  const syncExport = async (id: string, hash: string) => {
+    const rec = await cloudGet(id);
+    const meta = await getMeta(id);
+    if (!rec || !meta || rec.pending) return;
+    const name = exportName(meta);
+    const found = exportByDoc.get(id) || [];
+    let exportId = rec.exportId && found.some(x => x.id === rec.exportId) ? rec.exportId : found[0]?.id;
+    // duplicates (two devices created the copy at the same moment): keep the oldest, trash the rest
+    for (const x of found) if (x.id !== exportId) { try { await drive.trash(x.id); } catch { /* */ } }
+    if (exportId && rec.exportHash === hash && rec.exportName === name) { if (rec.exportId !== exportId) await cloudSet(id, { ...rec, exportId }); return; }
+    try {
+      const data = await getData(id);
+      if (data === undefined) return;
+      const bytes = await buildExport(meta, data);
+      const md: Record<string, unknown> = { name, appProperties: { ds: 'export', dsId: id, dsType: meta.type } };
+      if (!exportId) Object.assign(md, { parents: [folder], mimeType: EXPORT_MIME[meta.type] });
+      let f;
+      try { f = await drive.uploadBinary(exportId, md, bytes, EXPORT_MIME[meta.type]); }
+      catch (e: any) {
+        if (exportId && e?.status === 404) f = await drive.uploadBinary(undefined, { ...md, parents: [folder], mimeType: EXPORT_MIME[meta.type] }, bytes, EXPORT_MIME[meta.type]);
+        else throw e;
+      }
+      exportId = f.id;
+      const cur = (await cloudGet(id)) ?? rec;
+      await cloudSet(id, { ...cur, exportId, exportHash: hash, exportName: name });
+      exportByDoc.set(id, [{ id: f.id, name, version: String(f.version), appProperties: { ds: 'export', dsId: id } }]);
+    } catch (e) {
+      if (e instanceof AuthNeeded) throw e;
+      console.warn('Drive copy not written', e);
+    }
   };
   const download = async (id: string, fileId: string) => {
     const [fm, text] = await Promise.all([drive.getMeta(fileId), drive.download(fileId)]);
@@ -146,6 +209,7 @@ async function syncPass(): Promise<boolean> {
     switch (a.kind) {
       case 'trash':
         try { await drive.trash(a.fileId); } catch (e: any) { if (e?.status !== 404) throw e; }
+        for (const x of exportByDoc.get(a.id) || []) { try { await drive.trash(x.id); } catch { /* already gone */ } }
         break;
       case 'stub':
         await putDoc({ id: a.remote.id, name: a.remote.name, type: a.remote.type, updated: a.remote.updated });
@@ -185,6 +249,14 @@ async function syncPass(): Promise<boolean> {
         break;
       }
     }
+  }
+  // openable copies for documents that are in sync but have no (or an outdated) copy yet, e.g. synced before v1.7.1
+  for (const [id, rec] of Object.entries(await cloudAll())) {
+    if (rec.folder !== folder || rec.pending || tombs.some(x => x.id === id)) continue;
+    const m = await getMeta(id);
+    const data = m && (await getData(id));
+    if (!m || data === undefined) continue;
+    await syncExport(id, contentHash(m.name + '\n' + encodeState(data)));
   }
   if (tombs.length) {
     const now = (await kvGet<Tomb[]>('cloudTombs')) ?? [];

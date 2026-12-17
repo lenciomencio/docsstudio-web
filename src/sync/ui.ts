@@ -3,10 +3,10 @@ import { h, modal, toast } from '../ui';
 import { t, locale } from '../i18n';
 import { kvGet } from '../store';
 import { syncConfigured, GOOGLE_SYNC } from './config';
-import { getStatus, onStatus, setEnabled, syncNow, syncEnabled, Status } from './index';
-import { signIn, signOut, preloadGis, NotAllowedError, consumeRedirect } from './auth';
+import { getStatus, onStatus, setEnabled, syncNow, syncEnabled, Status, clearScopeLost } from './index';
+import { signIn, signOut, preloadGis, NotAllowedError, NoDriveScopeError, consumeRedirect } from './auth';
 
-const ICON: Record<Status, string> = { hidden: '', off: '☁︎', ok: '☁️', busy: '⏳', offline: '⏳', error: '⚠️', auth: '⚠️' };
+const ICON: Record<Status, string> = { hidden: '', off: '☁︎', ok: '☁️', busy: '⏳', offline: '⏳', error: '⚠️', auth: '⚠️', scope: '⚠️' };
 function statusText(): string {
   const s = getStatus();
   switch (s.status) {
@@ -15,6 +15,7 @@ function statusText(): string {
     case 'offline': return t('syncStatusOffline', { n: s.pending });
     case 'error': return t('syncStatusError', { msg: s.detail });
     case 'auth': return t('syncStatusAuth');
+    case 'scope': return t('syncNoDriveScope');
     default: return t('syncOff');
   }
 }
@@ -34,7 +35,7 @@ export function syncChip(): HTMLElement | null {
   paint();
   let seen = false;
   const off = onStatus(() => { if (b.isConnected) seen = true; else if (seen) { off(); return; } paint(); });
-  b.onclick = () => { if (getStatus().status === 'auth') signInFlow(); else openSyncSettings(); };
+  b.onclick = () => { if (getStatus().status === 'auth' || getStatus().status === 'scope') signInFlow(); else openSyncSettings(); };
   return b;
 }
 
@@ -42,14 +43,21 @@ export function syncChip(): HTMLElement | null {
 export async function signInFlow(): Promise<boolean> {
   try {
     const email = await signIn();
+    clearScopeLost();
     await setEnabled(true);
     toast(t('syncSignedInAs', { email }), 3000);
     return true;
   } catch (e) {
     if (e instanceof NotAllowedError) showNotAllowed(e.email);
+    else if (e instanceof NoDriveScopeError) showNoDriveScope();
     else if ((e as Error).message !== 'cancelled') toast(t('syncFailedSignIn', { msg: (e as Error).message }), 4000);
     return false;
   }
+}
+function showNoDriveScope() {
+  modal(t('syncTitle'), h('div', { class: 'stack' },
+    h('p', { class: 'sync-denied', 'data-testid': 'sync-no-drive', role: 'alert' }, t('syncNoDriveScope')),
+    h('button', { class: 'btn primary', 'data-testid': 'sync-retry', onclick: (ev: Event) => { (ev.target as HTMLElement).closest('.backdrop')?.querySelector<HTMLButtonElement>('.modal-head .icon-btn')?.click(); signInFlow(); } }, t('syncSignIn'))));
 }
 function showNotAllowed(email: string) {
   modal(t('syncTitle'), h('p', { class: 'sync-denied', 'data-testid': 'sync-not-allowed', role: 'alert' }, t('syncNotAllowed', { email, allowed: GOOGLE_SYNC.ALLOWED_EMAIL })));
@@ -59,9 +67,10 @@ function showNotAllowed(email: string) {
 export async function finishRedirectSignIn() {
   try {
     const email = await consumeRedirect();
-    if (email) { await setEnabled(true); toast(t('syncSignedInAs', { email }), 3000); }
+    if (email) { clearScopeLost(); await setEnabled(true); toast(t('syncSignedInAs', { email }), 3000); }
   } catch (e) {
     if (e instanceof NotAllowedError) showNotAllowed(e.email);
+    else if (e instanceof NoDriveScopeError) showNoDriveScope();
     else toast(t('syncFailedSignIn', { msg: (e as Error).message }), 4000);
   }
 }
@@ -81,7 +90,7 @@ export async function openSyncSettings() {
         ? [
           tok?.email ? h('p', { 'data-testid': 'sync-account' }, t('syncSignedInAs', { email: tok.email })) : null,
           h('label', { class: 'sync-toggle' }, h('input', { type: 'checkbox', 'data-testid': 'sync-toggle', checked: syncEnabled(), onchange: async (e: Event) => { await setEnabled((e.target as HTMLInputElement).checked); render(); } }), ' ' + t('syncEnabled')),
-          h('button', { class: 'btn', 'data-testid': 'sync-now', onclick: async () => { if (getStatus().status === 'auth') await signInFlow(); else await syncNow(); render(); } }, '🔄 ' + t('syncNow')),
+          h('button', { class: 'btn', 'data-testid': 'sync-now', onclick: async () => { if (['auth', 'scope'].includes(getStatus().status)) await signInFlow(); else await syncNow(); render(); } }, '🔄 ' + t('syncNow')),
           h('button', { class: 'btn', 'data-testid': 'sync-signout', onclick: async () => { await setEnabled(false); await signOut(); m.close(); toast(t('syncSignedOut')); } }, t('syncSignOut')),
         ]
         : [

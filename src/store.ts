@@ -57,7 +57,7 @@ export async function deleteDoc(id: string) {
   const c = await cloudGet(id);
   if (c) {
     const tombs = (await kvGet<Tomb[]>('cloudTombs')) ?? [];
-    tombs.push({ id, fileId: c.fileId });
+    tombs.push({ id, fileId: c.fileId, exportId: c.exportId });
     await kvSet('cloudTombs', tombs);
   }
   await removeLocal(id);
@@ -72,8 +72,8 @@ export const kvGet = <T = any>(k: string) => tx<T | undefined>('kv', 'readonly',
 export const kvSet = (k: string, v: unknown) => tx('kv', 'readwrite', s => s.put(v, k));
 
 /** Google Drive sync record of one document. base = local "updated" at the last sync; pending = the local data is missing or older than Drive. */
-export interface CloudRec { fileId: string; version: string; base: number; folder: string; pending?: boolean; pendingVersion?: string; hash?: string }
-export interface Tomb { id: string; fileId: string }
+export interface CloudRec { fileId: string; version: string; base: number; folder: string; pending?: boolean; pendingVersion?: string; hash?: string; exportId?: string; exportHash?: string; exportName?: string }
+export interface Tomb { id: string; fileId: string; exportId?: string }
 export const cloudGet = (id: string) => kvGet<CloudRec>('cloud:' + id);
 export const cloudSet = (id: string, c: CloudRec) => kvSet('cloud:' + id, c);
 export async function cloudAll(): Promise<Record<string, CloudRec>> {
