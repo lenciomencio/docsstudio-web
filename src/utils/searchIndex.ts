@@ -125,10 +125,10 @@ async function listAllEntries(): Promise<SearchIndexEntry[]> {
 function buildSnippet(source: string, foldedQuery: string): string {
   const folded = foldText(source);
   const idx = folded.indexOf(foldedQuery);
-  if (idx < 0) return source.slice(0, 120).replace(/s+/g, ' ').trim();
+  if (idx < 0) return source.slice(0, 120).replace(/\s+/g, ' ').trim();
   const start = Math.max(0, idx - 45);
   const end = Math.min(source.length, idx + foldedQuery.length + 75);
-  return (start > 0 ? '…' : '') + source.slice(start, end).replace(/s+/g, ' ').trim() + (end < source.length ? '…' : '');
+  return (start > 0 ? '…' : '') + source.slice(start, end).replace(/\s+/g, ' ').trim() + (end < source.length ? '…' : '');
 }
 
 /** Searches all indexed documents (titles, tags, body text & OCR text) offline with diacritic folding. */
@@ -160,7 +160,7 @@ export async function searchDocuments(query: string, limit = 25): Promise<Search
       }
     }
     if (!snippet && score > 0) {
-      snippet = fText.includes(q) ? buildSnippet(e.text, q) : (e.text.slice(0, 100).replace(/s+/g, ' ').trim() || e.title);
+      snippet = fText.includes(q) ? buildSnippet(e.text, q) : (e.text.slice(0, 100).replace(/\s+/g, ' ').trim() || e.title);
     }
 
     if (score > 0) {

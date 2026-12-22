@@ -50,11 +50,12 @@ export async function recordVersion(meta: Meta, data: unknown): Promise<void> {
   if (!meta.id || meta.id.startsWith('stream-')) return;
   const list = await listVersions(meta.id);
   const now = Date.now();
+  const snap = typeof structuredClone === 'function' ? structuredClone(data) : data;
   // Avoid spamming duplicate snapshots within 10 seconds
   if (list.length && now - list[0].savedAt < 10_000) {
-    list[0] = { versionId: list[0].versionId, docId: meta.id, savedAt: now, name: meta.name, data };
+    list[0] = { versionId: list[0].versionId, docId: meta.id, savedAt: now, name: meta.name, data: snap };
   } else {
-    list.unshift({ versionId: 'v-' + now + '-' + Math.random().toString(36).slice(2, 6), docId: meta.id, savedAt: now, name: meta.name, data });
+    list.unshift({ versionId: 'v-' + now + '-' + Math.random().toString(36).slice(2, 6), docId: meta.id, savedAt: now, name: meta.name, data: snap });
   }
   const trimmed = list.slice(0, MAX_VERSIONS);
   memVersions.set(meta.id, trimmed);

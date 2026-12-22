@@ -121,7 +121,7 @@ export async function domToBlocks(root: HTMLElement): Promise<Block[]> {
 export function mount(root: HTMLElement, state: { html: string }, api: EditorApi) {
   const page = h('div', { class: 'doc-page', contenteditable: 'true', spellcheck: 'true', 'data-testid': 'doc-editor', dir: 'auto', html: state.html || '<p><br></p>' });
   const status = h('div', { class: 'status' }, '');
-  const save = debounce(() => { state.html = page.innerHTML; api.persist(state); status.textContent = t('savedWords', { n: wordCount() }); }, 600);
+  const save = debounce(() => { state.html = page.innerHTML; api.persist({ html: state.html }); void indexDocument({ id: api.meta.id, title: api.meta.name, type: 'docx', text: page.innerText || '' }).catch(() => undefined); status.textContent = t('savedWords', { n: wordCount() }); }, 600);
   const wordCount = () => (page.innerText.match(/\S+/g) || []).length;
   page.addEventListener('input', () => { status.textContent = t('saving'); save(); });
   try { document.execCommand('defaultParagraphSeparator', false, 'p'); } catch { /* */ }
