@@ -34,7 +34,7 @@ export async function runPdfPreflight(
   pdfBytes: Uint8Array,
   extractedTexts?: string[],
 ): Promise<PdfPreflightReport> {
-  const doc = await PDFDocument.load(pdfBytes, { ignoreEncryption: true });
+  const doc = await PDFDocument.load(pdfBytes, { ignoreEncryption: true, updateMetadata: false });
   const pages = doc.getPages();
   const pageCount = pages.length;
   const blankPages: number[] = [];
