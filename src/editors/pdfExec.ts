@@ -98,6 +98,10 @@ function createHost(ctx: PdfCtx): PdfExecHost {
 
 /** Executes the actions as one step. Any failure puts the document back exactly as it was. */
 export async function runPdfActions(ctx: PdfCtx, actions: PdfAction[], onPage: (n: number, of: number) => void): Promise<{ result: ExecResult; undo?: () => Promise<void> }> {
+  if (actions.every(a => a.action === 'print_pdf' || a.action === 'translate_pdf')) {
+    const result = await executePdfActions(actions, createHost(ctx), onPage);
+    return { result };
+  }
   await ctx.ensureSrcBytes();
   const before = ctx.snapshot(), at = ctx.currentPage();
   let result: ExecResult;

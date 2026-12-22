@@ -157,3 +157,21 @@ test('AI executive mode: pictures with personal data are not sent by default, an
   expect(seen[1].system_instruction.parts[0].text).not.toContain('EXECUTIVE MODE');
   expect(seen[1].generationConfig.responseMimeType).toBeUndefined();
 });
+
+test('AI executive mode: PDF translation prompt opens pdftr-modal pre-filled with hr and triggers translation', async ({ page }) => {
+  // Configure a mocked AI provider so we verify pdftr-modal prefill + auto-start + privacy confirmation without hitting network
+  await mockAi(page, ['[[1]] Izvod racuna red 12'], []);
+  await open(page, await samplePdf());
+  await page.getByTestId('ai-panel-btn').click();
+  await expect(page.getByTestId('ai-exec-toggle')).toBeChecked();
+  await say(page, 'Možeš li ovaj PDF file editivati da je sve na hrvatskom jeziku');
+  // Confirmation card appears in AI chat and pdftr-modal opens pre-filled with Croatian (hr)
+  await expect(page.getByTestId('ai-exec-card').last()).toContainText('HR');
+  await expect(page.getByTestId('pdftr-modal')).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByTestId('pdftr-lang')).toHaveValue('hr');
+  // Auto-start triggers external AI confirmation modal cleanly (never refuses)
+  await expect(page.getByTestId('ai-confirm-modal')).toBeVisible({ timeout: 10_000 });
+  await page.getByTestId('ai-confirm-once').click();
+  // Translation completes and opens the newly created translated PDF
+  await expect(page.getByTestId('pdftr-modal')).toBeHidden({ timeout: 30_000 });
+});

@@ -14,7 +14,8 @@ export type PdfAction =
   | { action: 'rotate_page'; pages: number[]; degrees: 90 | 180 | 270 }
   | { action: 'delete_pages' | 'extract_pages'; pages: number[] }
   | { action: 'add_text'; pages: number[]; x: number; y: number; size: number; text: string }
-  | { action: 'print_pdf' };
+  | { action: 'print_pdf' }
+  | { action: 'translate_pdf'; lang: string; mode?: 'overlay' | 'bilingual'; pages?: string };
 export interface PageScope { total: number; current: number }       // current is 1-based
 
 export const MAX_RASTER_PAGES = 60;
@@ -104,6 +105,43 @@ function pagesOf(o: Record<string, any>, s: PageScope): number[] | null | undefi
   return out.length ? uniq(out) : null;
 }
 const COLORS: Record<string, StainColor> = { blue: 'blue', red: 'red', yellow: 'yellow', green: 'green', any: 'any', all: 'any', colored: 'any' };
+const LANG_PATTERNS: [string, RegExp][] = [
+  ['sr-Cyrl', /\b(?:sr-cyrl|cirilic\w*|ćirilic\w*|cyrillic)\b/],
+  ['hr', /\b(?:hr|hrvatsk\w*|croatian|kroatisch\w*)\b/],
+  ['sr', /\b(?:sr|srpsk\w*|serbian|serbisch\w*)\b/],
+  ['bs', /\b(?:bs|bosansk\w*|bosnjack\w*|bosnian|bosnisch\w*)\b/],
+  ['de', /\b(?:de|nj?emack\w*|deutsch\w*|german)\b/],
+  ['en', /\b(?:en|englesk\w*|english|englisch\w*)\b/],
+  ['fr', /\b(?:fr|francusk\w*|french|franzosisch\w*)\b/],
+  ['es', /\b(?:es|spansk\w*|spanjolsk\w*|spanish|spanisch\w*)\b/],
+  ['it', /\b(?:it|i?talijansk\w*|italian|italienisch\w*)\b/],
+  ['tr', /\b(?:tr|tursk\w*|turkish|turkisch\w*)\b/],
+  ['ar', /\b(?:ar|arapsk\w*|arabic|arabisch\w*)\b/],
+  ['ru', /\b(?:ru|rusk\w*|russian|russisch\w*)\b/],
+  ['pl', /\b(?:pl|poljsk\w*|polish|polnisch\w*)\b/],
+  ['uk', /\b(?:uk|ukrajinsk\w*|ukrainian|ukrainisch\w*)\b/],
+  ['nl', /\b(?:nl|holandsk\w*|nizozemsk\w*|dutch|niederlandisch\w*)\b/],
+  ['pt', /\b(?:pt|portugalsk\w*|portuguese|portugiesisch\w*)\b/],
+  ['sl', /\b(?:sl|slovenack\w*|slovensk\w*|slovenian|slowenisch\w*)\b/],
+  ['sq', /\b(?:sq|albansk\w*|albanian|albanisch\w*)\b/],
+  ['el', /\b(?:el|grck\w*|greek|griechisch\w*)\b/],
+];
+function normalizeLangCode(raw: unknown): string | null {
+  if (typeof raw !== 'string' || !raw.trim()) return null;
+  const s = plain(raw.trim());
+  for (const [code, rx] of LANG_PATTERNS) if (rx.test(s)) return code;
+  return null;
+}
+function formatPageRange(pages: number[]): string {
+  const out: string[] = [];
+  for (let i = 0; i < pages.length; i++) {
+    let j = i;
+    while (pages[j + 1] === pages[j] + 1) j++;
+    if (j > i) { out.push(pages[i] + '-' + pages[j]); i = j; } else out.push(String(pages[i]));
+  }
+  return out.join(', ');
+}
+
 
 /** Validates raw actions. Anything unknown, out of range or incomplete is counted as rejected, never guessed. */
 export function normalizeActions(raw: unknown[], s: PageScope): { actions: PdfAction[]; rejected: number } {
@@ -118,6 +156,25 @@ export function normalizeActions(raw: unknown[], s: PageScope): { actions: PdfAc
 function one(o: Record<string, any>, s: PageScope): PdfAction | null {
   const kind = String(o.action ?? o.type ?? '').trim().toLowerCase();
   if (kind === 'print_pdf' || kind === 'print') return { action: 'print_pdf' };
+  if (kind === 'translate_pdf' || kind === 'translate') {
+    const lang = normalizeLangCode(o.lang ?? o.language ?? o.target);
+    if (!lang) return null;
+    const rawMode = String(o.mode ?? '').trim().toLowerCase();
+    const mode = rawMode === 'bilingual' || rawMode.startsWith('dvojez') || rawMode.startsWith('zweisprach') ? 'bilingual' as const : rawMode === 'overlay' ? 'overlay' as const : undefined;
+    const rawPages = o.pages ?? o.page;
+    let pagesSpec: string | undefined;
+    if (rawPages !== undefined && rawPages !== null && String(rawPages).trim() !== '') {
+      const rp = String(rawPages).trim().toLowerCase();
+      if (rp === 'all' || rp === 'sve' || rp === 'alle') pagesSpec = 'all';
+      else if (rp === 'current' || rp === 'trenutna' || rp === 'ova') pagesSpec = 'current';
+      else {
+        const parsed = pagesOf({ pages: rawPages }, s);
+        if (!parsed) return null;
+        pagesSpec = formatPageRange(parsed);
+      }
+    }
+    return { action: 'translate_pdf', lang, ...(mode ? { mode } : {}), ...(pagesSpec ? { pages: pagesSpec } : {}) };
+  }
   const named = pagesOf(o, s);
   if (named === null) return null;
   const pages = named ?? [s.current];
@@ -174,6 +231,7 @@ export function execSystemPrompt(s: PageScope, layout: string, withImage: boolea
     '{"action":"delete_pages","pages":[2]} and {"action":"extract_pages","pages":[1]} (extract keeps only these pages)',
     '{"action":"add_text","page":1,"x":0.1,"y":0.1,"size":12,"text":"..."} x,y is the top left corner of the text, size in points',
     '{"action":"print_pdf"} opens the print dialog; only when the user asks to print now',
+    '{"action":"translate_pdf","lang":"hr","mode":"overlay","pages":"all"} translates the PDF into another language while keeping the layout and images (lang: hr, sr, bs, de, en, fr, es, it, tr, ar, ru, pl, uk, nl, pt, sl, sq, el; mode: "overlay" or "bilingual"; optional pages: "all", "current", or range like "1-10"). DocsStudio CAN translate PDFs directly using translate_pdf — NEVER claim a PDF cannot be translated or that text is an image.',
     'All coordinates are fractions 0..1 of the page as it looks now, before any action, origin top left. Page numbers are the current ones.',
     'Current page: ' + s.current + ' of ' + s.total + '.' + (withImage ? ' Its picture is attached to the last user message.' : ' No picture is attached.'),
     layout,
@@ -207,8 +265,54 @@ const NEGATION = /(?:^|\s)(?:ne|nemoj\w*|nije|bez|osim|not|don|dont|except|witho
 const QUESTION = /\?|^\s*(?:kako|sta|sto|zasto|gdje|gde|kad|koliko|koja|koji|koje|da li|jel|je li|how|what|why|where|when|which|can|does|is|wie|was|warum|wo|wann|welche\w*|kann)\s/;
 
 /** True when the text asks for a change (used only to choose the right hint). */
+const TRANSLATE_VERB = /\b(?:preved\w*|prevod\w*|prijevod\w*|translat\w*|ubersetz\w*|uebersetz\w*)\b/;
+const EDIT_FOR_LANG_VERB = /\b(?:edit\w*|ured\w*|izmij?en\w*|izmen\w*|prebac\w*|pretvor\w*|promij?en\w*|promen\w*|naprav\w*|convert\w*|change|bearbeit\w*|ander\w*|umwandl\w*)\b/;
+const DOC_TARGET = /\b(?:pdf\w*|dokument\w*|document|fajl\w*|file|datotek\w*|datei|stran\w*|pages?|seiten?|prirucnik\w*|manual|handbuch)\b/;
+const NON_TRANSLATE_QA = /\b(?:objasni\w*|explain\w*|erklar\w*|sazm\w*|sazetak|summar\w*|zusammenfass\w*|analiz\w*|analy[sz]\w*|odgovor\w*|answer|reply|antwort\w*|napis\w*|write|schreib\w*|procita\w*|read|lesen|sta\s+(?:pise|znaci)|what\s+does|was\s+steht)\b/;
+const SMALL_SNIPPET = /\b(?:recenic\w*|rijec\w*|rec|sentence|word|satz|wort|pasus\w*|paragraph|odlomak)\b/;
+
+function parseLocalTranslateCommand(p: string, s: PageScope): PdfAction | null {
+  if (!p.trim() || p.length > 320 || NEGATION.test(p)) return null;
+  const hasTranslateVerb = TRANSLATE_VERB.test(p);
+  const hasEditDocIntent = EDIT_FOR_LANG_VERB.test(p) && DOC_TARGET.test(p);
+  if (!hasTranslateVerb && !hasEditDocIntent) return null;
+  if (NON_TRANSLATE_QA.test(p) && !hasTranslateVerb) return null;
+  if (SMALL_SNIPPET.test(p) && !DOC_TARGET.test(p)) return null;
+
+  // Detect target language (ignore source-only mentions like "sa njemackog na hrvatski" by preferring the language after na/u/to/into/auf/ins)
+  let lang: string | null = null;
+  const afterPrep = /(?:\b(?:na|u|to|into|in|auf|ins|da\s+(?:je|bude)(?:\s+sve)?\s+na)\s+)([a-z-]+(?:\s+[a-z-]+)?)/g;
+  let m: RegExpExecArray | null;
+  while ((m = afterPrep.exec(p)) !== null) {
+    const found = normalizeLangCode(m[1]);
+    if (found) lang = found;
+  }
+  if (!lang) lang = normalizeLangCode(p);
+  if (!lang) return null;
+
+  const mode = /\b(?:dvojezic\w*|bilingual|zweisprachig|uporedo|side[\s-]by[\s-]side)\b/.test(p) ? 'bilingual' as const : undefined;
+
+  let pagesSpec: string | undefined;
+  const normP = p
+    .replace(/(\d+)\s*(?:do|to|bis|[-–—])\s*(\d+)/g, '$1-$2')
+    .replace(/(\d+)\s*(?:,|\bi\b|\band\b|\bund\b)\s*(?=\d)/g, '$1,');
+  const pageMatch = /(?:\b(?:stran\w*|pages?|seiten?)\s+)(\d+(?:-\d+)?(?:,\d+(?:-\d+)?)*)/.exec(normP)
+    ?? /(?:\bod\s+)(\d+-\d+)/.exec(normP);
+  if (pageMatch) {
+    const rawRange = pageMatch[1].replace(/,/g, ', ');
+    // Clamp gracefully if s.total is known, otherwise keep user spec
+    const parsed = pagesOf({ pages: pageMatch[1] }, s);
+    pagesSpec = parsed ? formatPageRange(parsed) : rawRange;
+  } else if (/\b(?:ovu|ovaj|trenutn\w*|this|current|diese\w*|aktuell\w*)\s+(?:stran\w*|page|seite)\b/.test(p)) {
+    pagesSpec = 'current';
+  }
+
+  return { action: 'translate_pdf', lang, ...(mode ? { mode } : {}), ...(pagesSpec ? { pages: pagesSpec } : {}) };
+}
+
 export function looksLikeEdit(text: string): boolean {
   const s = plain(text);
+  if (TRANSLATE_VERB.test(s)) return true;
   return !QUESTION.test(s) && s.split(/[^a-z0-9]+/).some(w => [T.rotate, T.remove, T.clean, T.crop, T.extract, T.print, T.enhance].some(r => r.test(w)));
 }
 
@@ -218,6 +322,8 @@ export function looksLikeEdit(text: string): boolean {
  */
 export function parseLocalCommand(text: string, s: PageScope): PdfAction[] | null {
   let p = plain(text);
+  const tr = parseLocalTranslateCommand(p, s);
+  if (tr) return [tr];
   if (!p.trim() || p.length > 300 || QUESTION.test(p) || NEGATION.test(p)) return null;
   p = p.replace(/crno\s*(?:-|i)?\s*b(?:ij)?el\w*|black\s*(?:and|&|-)?\s*white|schwarz\s*(?:-|und)?\s*weiss\w*|grayscale|greyscale|graustufen|sive tonove/g, ' GRAY ')
     .replace(/\b(?:za|for|zum|furs?|fur den)\s+(?:stamp\w*|print\w*|(?:aus)?druck\w*)/g, ' FORPRINT ').replace(/\bstampu\b/g, ' FORPRINT ')
@@ -434,8 +540,8 @@ export interface PdfExecHost {
   addText(i: number, x: number, y: number, size: number, text: string): Promise<void>;
   keepPages(indexes: number[]): Promise<void>;
 }
-export type StepResult = { action: PdfAction['action']; pages: number[]; color?: StainColor; degrees?: number; none?: boolean };
-export interface ExecResult { steps: StepResult[]; changed: boolean; print: boolean }
+export type StepResult = { action: PdfAction['action']; pages: number[]; color?: StainColor; degrees?: number; none?: boolean; lang?: string; mode?: 'overlay' | 'bilingual'; pageSpec?: string };
+export interface ExecResult { steps: StepResult[]; changed: boolean; print: boolean; translate?: { lang: string; mode?: 'overlay' | 'bilingual'; pages?: string } }
 export class ExecError extends Error { constructor(public code: 'tooMany' | 'needPage') { super(code); } }
 
 /**
@@ -509,7 +615,14 @@ export async function executePdfActions(actions: PdfAction[], host: PdfExecHost,
     await host.keepPages(keep.map(p => p - 1)); changed = true;
     for (const a of actions) if (a.action === 'delete_pages' || a.action === 'extract_pages') steps.push({ action: a.action, pages: a.pages });
   }
-  return { steps, changed, print: actions.some(a => a.action === 'print_pdf') };
+  const trAction = actions.find((a): a is Extract<PdfAction, { action: 'translate_pdf' }> => a.action === 'translate_pdf');
+  if (trAction) steps.push({ action: 'translate_pdf', pages: [], lang: trAction.lang, mode: trAction.mode, pageSpec: trAction.pages });
+  return {
+    steps,
+    changed,
+    print: actions.some(a => a.action === 'print_pdf'),
+    ...(trAction ? { translate: { lang: trAction.lang, mode: trAction.mode, pages: trAction.pages } } : {}),
+  };
 }
 
 /** [1,2,3,5] -> "1–3, 5" */

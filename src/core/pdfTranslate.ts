@@ -56,13 +56,42 @@ export function groupBlocks(items: { str: string; transform: number[]; width: nu
   return blocks;
 }
 
-export async function readBlocks(bytes: Uint8Array): Promise<{ blocks: TBlock[]; pages: number; pagesWithoutText: number[] }> {
+/** Parses a 1-based page range specification like "1-10, 15", "2 do 5", "current", or "all", clamping out-of-range values safely. */
+export function parsePageRange(spec: string, total: number, currentPage = 1): number[] {
+  if (total <= 0) return [];
+  const cur = Math.min(total, Math.max(1, Math.round(currentPage || 1)));
+  const raw = (spec ?? '').trim().toLowerCase();
+  if (!raw || raw === 'all' || raw === 'sve' || raw === 'alle') return Array.from({ length: total }, (_, i) => i + 1);
+  if (raw === 'current' || raw === 'trenutna' || raw === 'ova' || raw === 'aktuelle') return [cur];
+  const norm = raw
+    .replace(/\b(?:do|to|bis)\b/g, '-')
+    .replace(/[–—]/g, '-')
+    .replace(/\s*-\s*/g, '-');
+  const out: number[] = [];
+  for (const tok of norm.split(/[,;\s]+/).filter(Boolean)) {
+    if (tok === 'all' || tok === 'sve' || tok === 'alle') { for (let i = 1; i <= total; i++) out.push(i); continue; }
+    if (tok === 'current' || tok === 'trenutna' || tok === 'ova') { out.push(cur); continue; }
+    if (tok === 'last' || tok === 'zadnja' || tok === 'letzte') { out.push(total); continue; }
+    const m = /^(\d+)(?:-(\d+))?$/.exec(tok);
+    if (!m) continue;
+    let a = Math.min(total, Math.max(1, Number(m[1])));
+    let b = m[2] ? Math.min(total, Math.max(1, Number(m[2]))) : a;
+    if (a > b) [a, b] = [b, a];
+    for (let i = a; i <= b; i++) out.push(i);
+  }
+  return [...new Set(out)].sort((a, b) => a - b);
+}
+
+export async function readBlocks(bytes: Uint8Array, pageNums?: number[]): Promise<{ blocks: TBlock[]; pages: number; pagesWithoutText: number[] }> {
   const doc = await openPdf(bytes);
   const blocks: TBlock[] = [];
   const none: number[] = [];
   const pages = doc.numPages;
+  const targets = pageNums && pageNums.length
+    ? [...new Set(pageNums.map(n => Math.round(n)).filter(n => n >= 1 && n <= pages))].sort((a, b) => a - b)
+    : Array.from({ length: pages }, (_, i) => i + 1);
   try {
-    for (let n = 1; n <= pages; n++) {
+    for (const n of targets) {
       const page = await doc.getPage(n);
       const tc = await page.getTextContent();
       const bold = new Map<string, boolean>();
@@ -108,9 +137,9 @@ export function fitText(text: string, width: number, height: number, size: numbe
   }
 }
 
-export async function translatePdfLayout(input: Uint8Array, o: { translate: Translator; fonts: PdfFonts; mode?: 'overlay' | 'bilingual'; sampleBg?: BgSampler; onProgress?: (done: number, total: number) => void; annexTitle?: string }): Promise<TranslateResult> {
+export async function translatePdfLayout(input: Uint8Array, o: { translate: Translator; fonts: PdfFonts; mode?: 'overlay' | 'bilingual'; sampleBg?: BgSampler; onProgress?: (done: number, total: number) => void; annexTitle?: string; pages?: number[] }): Promise<TranslateResult> {
   const original = input.slice(); // private copy: nothing below can reach the caller's bytes
-  const { blocks, pages, pagesWithoutText } = await readBlocks(original);
+  const { blocks, pages, pagesWithoutText } = await readBlocks(original, o.pages);
   const todo = blocks.filter(b => translatable(b.text));
   const uniq = [...new Set(todo.map(b => b.text))];
   const map = new Map<string, string>();
@@ -175,12 +204,13 @@ export async function translatePdfLayout(input: Uint8Array, o: { translate: Tran
     translated++;
   }
   let bytes = await doc.save();
-  if ((o.mode ?? 'overlay') === 'bilingual') bytes = await bilingual(original, bytes, overflow, o.fonts, o.annexTitle ?? '');
+  const bilingualIndices = o.pages && o.pages.length ? [...new Set(o.pages.map(n => Math.round(n) - 1).filter(i => i >= 0 && i < pages))].sort((a, b) => a - b) : undefined;
+  if ((o.mode ?? 'overlay') === 'bilingual') bytes = await bilingual(original, bytes, overflow, o.fonts, o.annexTitle ?? '', bilingualIndices);
   return { bytes, pages, blocks: todo.length, translated, overflow, pagesWithoutText };
 }
 
 /** Original on the left, translation on the right; text that did not fit follows in full on extra pages. */
-async function bilingual(orig: Uint8Array, trans: Uint8Array, overflow: Overflow[], fonts: PdfFonts, annexTitle: string): Promise<Uint8Array> {
+async function bilingual(orig: Uint8Array, trans: Uint8Array, overflow: Overflow[], fonts: PdfFonts, annexTitle: string, pageIndices?: number[]): Promise<Uint8Array> {
   const out = await PDFDocument.create({ updateMetadata: false });
   out.registerFontkit(fontkit);
   const [a, b] = await Promise.all([orig, trans].map(x => PDFDocument.load(x, { ignoreEncryption: true, updateMetadata: false })));
@@ -195,7 +225,8 @@ async function bilingual(orig: Uint8Array, trans: Uint8Array, overflow: Overflow
     const pos = r === 90 ? { x, y: w } : r === 180 ? { x: x + w, y: h } : r === 270 ? { x: x + h, y: 0 } : { x, y: 0 };
     page.drawPage(e, { ...pos, width: w, height: h, rotate: degrees(-r) });
   };
-  for (let i = 0; i < n; i++) {
+  const indices = pageIndices && pageIndices.length ? pageIndices : Array.from({ length: n }, (_, i) => i);
+  for (const i of indices) {
     const p = a.getPage(i), cb = p.getCropBox(), side = p.getRotation().angle % 180 !== 0;
     const w = side ? cb.height : cb.width, h = side ? cb.width : cb.height;
     const page = out.addPage([w * 2, h]);

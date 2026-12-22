@@ -185,7 +185,7 @@ export function mount(root: HTMLElement, state: State, api: EditorApi) {
     } }, '⚖️ ' + t71('hubBescheid')),
     h('button', { class: 'vb-btn vb-text', title: t71('trTitle'), 'data-testid': 'pdf-translate-btn', onclick: async () => {
       const { openPdfTranslateModal } = await import('../utils/translateUi');
-      openPdfTranslateModal({ name: api.meta.name, getBytes: async () => { await docsReady(); return bakeAll(); } });
+      openPdfTranslateModal({ name: api.meta.name, getBytes: async () => { await docsReady(); return bakeAll(); }, currentPage: currentPage() + 1, pageCount: state.pages.length });
     } }, '🌐 ' + t71('apTr') + ' PDF'),
     h('button', { class: 'vb-btn vb-text', title: 'Kontrola kvaliteta PDF-a (Preflight)', 'data-testid': 'pdf-preflight-btn', onclick: async () => {
       const bytes = state.srcs?.[0] || await bakeAll();
@@ -239,6 +239,22 @@ export function mount(root: HTMLElement, state: State, api: EditorApi) {
       pageForAi: async () => { await docsReady(); return (await import('./pdfExec')).pageForAi(ctx); },
       run: async (actions, onPage) => { await docsReady(); deselect(); return (await import('./pdfExec')).runPdfActions(ctx, actions, onPage); },
       print: () => doPrint(),
+      translatePdf: async (opts) => {
+        await docsReady();
+        const { openPdfTranslateModal } = await import('../utils/translateUi');
+        const total = state.pages.length;
+        const cur = currentPage() + 1;
+        openPdfTranslateModal({
+          name: api.meta.name,
+          getBytes: async () => { await docsReady(); return bakeAll(); },
+          initialLang: opts.lang,
+          initialMode: opts.mode,
+          initialPages: opts.pages,
+          currentPage: cur,
+          pageCount: total,
+          autoStart: total <= 25 || !!opts.pages,
+        });
+      },
     },
   });
   const printBtn = h('button', { class: 'icon-btn', title: tr('print'), 'aria-label': tr('print'), 'data-testid': 'pdf-print-btn', onclick: () => void doPrint() }, '🖨️');

@@ -177,6 +177,7 @@ export interface AiExec {
   pageForAi: () => Promise<{ jpg: Uint8Array; raster: Raster }>;
   run: (actions: PdfAction[], onPage: (n: number, of: number) => void) => Promise<{ result: ExecResult; undo?: () => Promise<void> }>;
   print: () => Promise<void>;
+  translatePdf?: (opts: { lang: string; mode?: 'overlay' | 'bilingual'; pages?: string }) => Promise<void> | void;
 }
 const EXEC_KEY = 'ds_ai_exec_v1';
 function describeStep(s: StepResult): string {
@@ -191,6 +192,12 @@ function describeStep(s: StepResult): string {
     case 'extract_pages': return t71('exExtract', { p });
     case 'add_text': return t71('exText', { p });
     case 'print_pdf': return t71('exPrint');
+    case 'translate_pdf': {
+      const langLabel = AI_LANGUAGES.find(l => l.code === s.lang)?.label ?? (s.lang ?? '').toUpperCase();
+      return s.pageSpec && s.pageSpec !== 'all'
+        ? '🌐 ' + t71('exTranslatePages', { lang: langLabel, p: s.pageSpec === 'current' ? t71('trPagesCur') : s.pageSpec })
+        : '🌐 ' + t71('exTranslate', { lang: langLabel });
+    }
   }
 }
 interface PanelMessage extends AiMessage { exec?: { lines: string[]; undo?: () => Promise<void>; undone?: boolean } }
@@ -413,10 +420,11 @@ export function attachAiControls(root: HTMLElement, ctx: AiDocContext): { button
       const { result, undo } = await ctx.exec!.run(actions, (n, of) => { statusLine.textContent = '⚡ ' + t71('working') + ' ' + n + '/' + of; });
       const lines = result.steps.map(describeStep);
       if (rejected) lines.push(t71('exSkipped', { n: rejected }));
-      if (!result.changed && !result.print) lines.push(t71('exNothing'));
+      if (!result.changed && !result.print && !result.translate) lines.push(t71('exNothing'));
       if (result.print) lines.push('🖨️ ' + t71('exPrint'));
       messages.push({ role: 'assistant', content: reply, exec: { lines, undo } });
       renderMessages();
+      if (result.translate && ctx.exec!.translatePdf) await ctx.exec!.translatePdf(result.translate);
       if (result.print) await ctx.exec!.print();
     } catch (e) {
       console.error(e);

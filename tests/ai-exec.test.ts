@@ -249,3 +249,55 @@ it('new Serbian texts use no dashes, and page lists read well', () => {
   for (const [k, v] of Object.entries(DICTS71.sr)) if (/^ex[A-Zc_]/.test(k) && k !== 'exSummary') expect(v, k).not.toMatch(/[-–—]/);
   expect(pageList([1, 2, 3, 5])).toBe('1–3, 5'); expect(pageList([1, 2])).toBe('1, 2');
 });
+
+describe('translate_pdf executive mode', () => {
+  it('parses natural PDF translation requests locally across languages', () => {
+    expect(parseLocalCommand('Možeš li ovaj PDF file editivati da je sve na hrvatskom jeziku', S))
+      .toEqual([{ action: 'translate_pdf', lang: 'hr' }]);
+    expect(parseLocalCommand('Prevedi ovaj PDF na srpski', S))
+      .toEqual([{ action: 'translate_pdf', lang: 'sr' }]);
+    expect(parseLocalCommand('prevedi dokument u hrvatski', S))
+      .toEqual([{ action: 'translate_pdf', lang: 'hr' }]);
+    expect(parseLocalCommand('prebaci ovaj PDF na njemački', S))
+      .toEqual([{ action: 'translate_pdf', lang: 'de' }]);
+    expect(parseLocalCommand('edituj pdf na engleski', S))
+      .toEqual([{ action: 'translate_pdf', lang: 'en' }]);
+    expect(parseLocalCommand('Prevedi stranice 2 do 5 na njemački dvojezično', S))
+      .toEqual([{ action: 'translate_pdf', lang: 'de', mode: 'bilingual', pages: '2-5' }]);
+    expect(parseLocalCommand('translate pages 1-5 to English', S))
+      .toEqual([{ action: 'translate_pdf', lang: 'en', pages: '1-5' }]);
+    expect(parseLocalCommand('prevedi ovu stranicu na hrvatski dvojezično', S))
+      .toEqual([{ action: 'translate_pdf', lang: 'hr', mode: 'bilingual', pages: 'current' }]);
+  });
+
+  it('does not falsely trigger translate_pdf on Q&A or summary prompts', () => {
+    expect(parseLocalCommand('Objasni mi ovaj ugovor na hrvatskom', S)).toBeNull();
+    expect(parseLocalCommand('Sažmi na hrvatskom', S)).toBeNull();
+    expect(parseLocalCommand('Objasni mi ovu rečenicu na hrvatskom', S)).toBeNull();
+    expect(parseLocalCommand('Prevedi ovu rečenicu na hrvatski', S)).toBeNull();
+  });
+
+  it('normalizes translate_pdf from AI JSON and documents it in system prompt', () => {
+    const r = normalizeActions([
+      { action: 'translate_pdf', lang: 'hr', mode: 'bilingual', pages: '2-5' },
+      { type: 'translate_pdf', lang: 'German', pages: 'current' },
+      { action: 'translate_pdf', lang: 'unknownlang' },
+    ], S);
+    expect(r.actions).toEqual([
+      { action: 'translate_pdf', lang: 'hr', mode: 'bilingual', pages: '2-5' },
+      { action: 'translate_pdf', lang: 'de', pages: 'current' },
+    ]);
+    expect(r.rejected).toBe(1);
+    const sys = execSystemPrompt(S, 'L', true);
+    expect(sys).toContain('translate_pdf');
+    expect(sys).toContain('NEVER claim a PDF cannot be translated');
+  });
+
+  it('executes translate_pdf without mutating document bytes', async () => {
+    const h = bytesHost(await makePdf(3), 3, []);
+    const res = await executePdfActions([{ action: 'translate_pdf', lang: 'hr', pages: '2-3' }], h);
+    expect(res.changed).toBe(false);
+    expect(res.translate).toEqual({ lang: 'hr', mode: undefined, pages: '2-3' });
+    expect(res.steps).toEqual([{ action: 'translate_pdf', pages: [], lang: 'hr', mode: undefined, pageSpec: '2-3' }]);
+  });
+});
