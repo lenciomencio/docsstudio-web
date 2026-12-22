@@ -4,13 +4,38 @@ import { FOLDER_NAME } from './config';
 
 export const DRIVE_API = 'https://www.googleapis.com/drive/v3';
 export const DRIVE_UPLOAD = 'https://www.googleapis.com/upload/drive/v3';
-const FIELDS = 'id,name,version,modifiedTime,appProperties';
+const FIELDS = 'id,name,mimeType,version,modifiedTime,appProperties';
 const MULTIPART_MAX = 4_000_000; // Drive accepts multipart up to 5 MB; bigger documents use a resumable upload
 
 export class HttpError extends Error { constructor(public status: number, public body: string) { super('HTTP ' + status + (body ? ': ' + body.slice(0, 200) : '')); } }
 export class AuthNeeded extends Error { constructor() { super('auth'); } }
 
-export interface DriveFile { id: string; name: string; version: string; modifiedTime?: string; appProperties?: Record<string, string> }
+export interface DriveFile { id: string; name: string; mimeType?: string; version: string; modifiedTime?: string; appProperties?: Record<string, string> }
+
+export const GOOGLE_WORKSPACE_EXPORTS: Record<string, { mime: string; ext: 'xlsx' | 'docx' | 'pptx'; label: string }> = {
+  'application/vnd.google-apps.spreadsheet': {
+    mime: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    ext: 'xlsx',
+    label: 'Google Sheets → .xlsx',
+  },
+  'application/vnd.google-apps.document': {
+    mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    ext: 'docx',
+    label: 'Google Docs → .docx',
+  },
+  'application/vnd.google-apps.presentation': {
+    mime: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+    ext: 'pptx',
+    label: 'Google Slides → .pptx',
+  },
+};
+
+export function workspaceExportInfo(mimeType?: string) {
+  return mimeType ? GOOGLE_WORKSPACE_EXPORTS[mimeType.toLowerCase()] : undefined;
+}
+export function isGoogleWorkspaceMime(mimeType?: string): boolean {
+  return !!workspaceExportInfo(mimeType);
+}
 
 export class Drive {
   constructor(private token: () => Promise<string | null>) {}
@@ -90,6 +115,27 @@ export class Drive {
     if (!loc) throw new HttpError(0, 'no upload location');
     return this.json(loc, { method: 'PUT', headers: { 'Content-Type': mime }, body: bytes as BodyInit });
   }
+  /** Downloads a binary file from Drive (?alt=media). */
+  async downloadBytes(id: string): Promise<Uint8Array> {
+    const r = await this.req(DRIVE_API + '/files/' + encodeURIComponent(id) + '?alt=media');
+    return new Uint8Array(await r.arrayBuffer());
+  }
+  /** Exports a native Google Workspace document (Sheets/Docs/Slides) to Office binary format (.xlsx/.docx/.pptx). */
+  async exportBytes(id: string, exportMime: string): Promise<Uint8Array> {
+    const r = await this.req(DRIVE_API + '/files/' + encodeURIComponent(id) + '/export?' + new URLSearchParams({ mimeType: exportMime }));
+    return new Uint8Array(await r.arrayBuffer());
+  }
+  /** Lists non-trashed Google Workspace and Office/PDF files accessible to this app under drive.file. */
+  async listImportable(): Promise<DriveFile[]> {
+    const q = "trashed=false and mimeType!='application/vnd.google-apps.folder'";
+    const all = await this.listWhere(q);
+    return all.filter(f => {
+      if (f.appProperties?.ds === '1' || f.appProperties?.ds === 'export') return false;
+      if (isGoogleWorkspaceMime(f.mimeType)) return true;
+      const ext = (f.name.split('.').pop() || '').toLowerCase();
+      return ['pdf', 'docx', 'xlsx', 'xls', 'csv', 'ods', 'pptx'].includes(ext);
+    });
+  }
   /** Renames a file without touching its content. */
   async rename(id: string, name: string): Promise<DriveFile> {
     return this.json(DRIVE_API + '/files/' + encodeURIComponent(id) + '?fields=' + FIELDS, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name }) });
@@ -112,4 +158,21 @@ export class Drive {
     if (!loc) throw new HttpError(0, 'no upload location');
     return this.json(loc, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body });
   }
+}
+
+/**
+ * Fetches a Google Drive file as bytes with the right filename extension.
+ * Native Google Sheets, Docs, and Slides are automatically exported via /files/{id}/export
+ * into .xlsx, .docx, and .pptx so they open directly in DocsStudio editors.
+ */
+export async function importDriveFile(drive: Drive, file: DriveFile): Promise<{ bytes: Uint8Array; filename: string; ext: string }> {
+  const exp = workspaceExportInfo(file.mimeType);
+  if (exp) {
+    const bytes = await drive.exportBytes(file.id, exp.mime);
+    const base = file.name.replace(/\.(xlsx|docx|pptx)$/i, '');
+    return { bytes, filename: base + '.' + exp.ext, ext: exp.ext };
+  }
+  const bytes = await drive.downloadBytes(file.id);
+  const ext = (file.name.split('.').pop() || '').toLowerCase();
+  return { bytes, filename: file.name, ext };
 }

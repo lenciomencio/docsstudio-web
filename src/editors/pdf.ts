@@ -15,10 +15,12 @@ import { speak, stopSpeaking, isSpeaking, onSpeakingChange, guessLang, canSpeak 
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
 const asset = (p: string) => new URL(import.meta.env.BASE_URL + p, location.href).href;
-export const docOpts = (data: Uint8Array) => ({ data: data.slice(), wasmUrl: asset('pdfjs/wasm/'), standardFontDataUrl: asset('pdfjs/standard_fonts/'), cMapUrl: asset('pdfjs/cmaps/'), cMapPacked: true, iccUrl: asset('pdfjs/iccs/') });
+export const docOpts = (data: Uint8Array | string) => typeof data === 'string'
+  ? ({ url: data, disableAutoFetch: true, disableStream: false, rangeChunkSize: 65536, wasmUrl: asset('pdfjs/wasm/'), standardFontDataUrl: asset('pdfjs/standard_fonts/'), cMapUrl: asset('pdfjs/cmaps/'), cMapPacked: true, iccUrl: asset('pdfjs/iccs/') })
+  : ({ data: data.slice(), wasmUrl: asset('pdfjs/wasm/'), standardFontDataUrl: asset('pdfjs/standard_fonts/'), cMapUrl: asset('pdfjs/cmaps/'), cMapPacked: true, iccUrl: asset('pdfjs/iccs/') });
 
 export type PRef = PageRef & { key: string };
-export interface State { srcs: Uint8Array[]; pages: PRef[]; annots: Record<string, Annot[]>; flatten?: boolean }
+export interface State { srcs: Uint8Array[]; streamUrl?: string; streamSize?: number; pages: PRef[]; annots: Record<string, Annot[]>; flatten?: boolean }
 type Tool = 'view' | 'text' | 'ink' | 'highlight' | 'shape' | 'note' | 'sign' | 'redact' | 'erase';
 type ShapeKind = 'rect' | 'ellipse' | 'line' | 'arrow';
 const SHAPE_ICON: Record<ShapeKind, string> = { rect: '▭', ellipse: '◯', line: '╱', arrow: '➚' };
@@ -136,9 +138,22 @@ export function mount(root: HTMLElement, state: State, api: EditorApi) {
 
   async function loadDocs() {
     for (const t of tasks) t.destroy();
-    tasks = state.srcs.map(b => pdfjs.getDocument(docOpts(b)));
+    if (state.streamUrl && state.srcs.length === 0) {
+      tasks = [pdfjs.getDocument(docOpts(state.streamUrl))];
+    } else {
+      tasks = state.srcs.map(b => pdfjs.getDocument(docOpts(b)));
+    }
     docs = await Promise.all(tasks.map(t => t.promise));
+    if (state.pages.length === 0 && docs[0]) {
+      state.pages = Array.from({ length: docs[0].numPages }, (_, i) => ({ src: 0, index: i, rot: 0, key: newId() }));
+    }
     textCache.clear();
+  }
+  async function ensureSrcBytes(): Promise<void> {
+    if (state.srcs.length > 0 || !state.streamUrl) return;
+    const r = await fetch(state.streamUrl);
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    state.srcs = [new Uint8Array(await r.arrayBuffer())];
   }
   const zoomNum = () => {
     if (typeof zoom === 'number') return zoom;
@@ -159,15 +174,32 @@ export function mount(root: HTMLElement, state: State, api: EditorApi) {
   }
   function updateZoomLabel() { zoomLabel.textContent = zoom === 'width' ? '↔ ' + Math.round(zoomNum() * 100) + '%' : zoom === 'page' ? '▯ ' + Math.round(zoomNum() * 100) + '%' : Math.round(zoomNum() * 100) + '%'; }
 
+  const renderedOrder: PageView[] = [];
+  const MAX_RENDERED_CANVASES = 12;
+
   async function layout() {
     io.disconnect();
     views = [];
+    renderedOrder.length = 0;
     const els: HTMLElement[] = [];
+    const lazySize = !!state.streamUrl || state.pages.length > 20;
+    let defaultDw = 595, defaultDh = 842;
+    if (lazySize && state.pages.length > 0) {
+      try {
+        const ref0 = state.pages[0];
+        const p0 = await docs[ref0.src].getPage(ref0.index + 1);
+        const vp0 = p0.getViewport({ scale: 1, rotation: (p0.rotate + ref0.rot) % 360 });
+        defaultDw = vp0.width; defaultDh = vp0.height;
+      } catch { /* fallback to A4 */ }
+    }
     for (let i = 0; i < state.pages.length; i++) {
       const ref = state.pages[i];
-      const page = await docs[ref.src].getPage(ref.index + 1);
-      const vp = page.getViewport({ scale: 1, rotation: (page.rotate + ref.rot) % 360 });
-      const dw = vp.width, dh = vp.height;
+      let dw = defaultDw, dh = defaultDh;
+      if (!lazySize) {
+        const page = await docs[ref.src].getPage(ref.index + 1);
+        const vp = page.getViewport({ scale: 1, rotation: (page.rotate + ref.rot) % 360 });
+        dw = vp.width; dh = vp.height;
+      }
       const width = pageWidth(dw, dh);
       const el = h('div', { class: 'pdf-page', 'data-page': i, style: { width: width + 'px', height: (width * dh / dw) + 'px' } });
       const canvas = h('canvas');
@@ -197,8 +229,17 @@ export function mount(root: HTMLElement, state: State, api: EditorApi) {
     v.rendered = cssW;
     v.done = (async () => {
       const page = await docs[v.ref.src].getPage(v.ref.index + 1);
+      const vp1 = page.getViewport({ scale: 1, rotation: (page.rotate + v.ref.rot) % 360 });
+      if (Math.abs(vp1.width - v.dw) > 1 || Math.abs(vp1.height - v.dh) > 1) {
+        v.dw = vp1.width; v.dh = vp1.height;
+        const w = pageWidth(v.dw, v.dh);
+        v.el.style.width = w + 'px';
+        v.el.style.height = (w * v.dh / v.dw) + 'px';
+        v.svg.setAttribute('viewBox', '0 0 ' + v.dw + ' ' + v.dh);
+      }
+      const actualW = v.el.clientWidth || cssW;
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      let scale = (cssW / v.dw) * dpr;
+      let scale = (actualW / v.dw) * dpr;
       const maxPx = 5_000_000;
       if (v.dw * v.dh * scale * scale > maxPx) scale = Math.sqrt(maxPx / (v.dw * v.dh));
       const vp = page.getViewport({ scale, rotation: (page.rotate + v.ref.rot) % 360 });
@@ -208,6 +249,19 @@ export function mount(root: HTMLElement, state: State, api: EditorApi) {
       try { await v.task.promise; } catch { /* cancelled */ }
       await renderText(v).catch(e => console.error(e));
       renderLinks(v).catch(e => console.warn(e));
+      if (state.streamUrl || state.pages.length > 20) {
+        const idx = renderedOrder.indexOf(v);
+        if (idx >= 0) renderedOrder.splice(idx, 1);
+        renderedOrder.push(v);
+        while (renderedOrder.length > MAX_RENDERED_CANVASES) {
+          const old = renderedOrder.shift()!;
+          if (old !== v) {
+            old.task?.cancel();
+            old.canvas.width = 0; old.canvas.height = 0;
+            old.rendered = 0; old.done = undefined;
+          }
+        }
+      }
     })();
     return v.done;
   }
@@ -262,7 +316,7 @@ export function mount(root: HTMLElement, state: State, api: EditorApi) {
   const ocrChip = h('div', { class: 'ocr-chip', 'data-testid': 'ocr-progress', style: { display: 'none' } });
   root.append(ocrChip);
   const srcHash = new Map<number, Promise<string>>();
-  const hashOf = (src: number) => { let p = srcHash.get(src); if (!p) { p = hashBytes(state.srcs[src]); srcHash.set(src, p); } return p; };
+  const hashOf = (src: number) => { let p = srcHash.get(src); if (!p) { const b = state.srcs[src] || new TextEncoder().encode(state.streamUrl || String(src)); p = hashBytes(b); srcHash.set(src, p); } return p; };
   // keyed by page and rotation: a rotated page is recognised again in its new orientation
   const ocrKeyOfRef = (ref: { key: string; rot: number }) => ref.key + ':' + ref.rot;
   const ocrKeyOf = (v: PageView) => ocrKeyOfRef(v.ref);
@@ -962,7 +1016,7 @@ export function mount(root: HTMLElement, state: State, api: EditorApi) {
   // ---------- forms ----------
   let fields: FieldInfo[] = [];
   async function refreshFields() {
-    fields = await listFields(state.srcs);
+    fields = state.srcs.length ? await listFields(state.srcs) : [];
     formBtn.style.display = fields.length ? '' : 'none';
   }
   async function openForm() {
@@ -1340,6 +1394,7 @@ export function mount(root: HTMLElement, state: State, api: EditorApi) {
 
   // ---------- whole-document helpers shared with the tools panel ----------
   async function bakeAll(withAnnots = true): Promise<Uint8Array> {
+    await ensureSrcBytes();
     const { loadFonts } = await import('../fonts');
     const f = await loadFonts();
     const annots = withAnnots ? state.annots : {};

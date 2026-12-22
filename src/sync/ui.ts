@@ -4,7 +4,8 @@ import { t, locale } from '../i18n';
 import { kvGet } from '../store';
 import { syncConfigured, GOOGLE_SYNC } from './config';
 import { getStatus, onStatus, setEnabled, syncNow, syncEnabled, Status, clearScopeLost } from './index';
-import { signIn, signOut, preloadGis, NotAllowedError, NoDriveScopeError, consumeRedirect } from './auth';
+import { signIn, signOut, preloadGis, NotAllowedError, NoDriveScopeError, consumeRedirect, getToken } from './auth';
+import { Drive, DriveFile, importDriveFile, workspaceExportInfo } from './drive';
 
 const ICON: Record<Status, string> = { hidden: '', off: '☁︎', ok: '☁️', busy: '⏳', offline: '⏳', error: '⚠️', auth: '⚠️', scope: '⚠️' };
 function statusText(): string {
@@ -75,6 +76,54 @@ export async function finishRedirectSignIn() {
   }
 }
 
+
+/** Opens a modal to import Google Sheets/Docs/Slides or Office/PDF files accessible under drive.file. */
+export async function openDriveImportModal() {
+  const box = h('div', { class: 'stack' }, h('p', { class: 'muted' }, t('loading')));
+  const m = modal('Google Drive', box);
+  try {
+    const drive = new Drive(() => getToken(true));
+    const files = await drive.listImportable();
+    if (!files.length) {
+      box.replaceChildren(h('p', { class: 'muted' }, t('noFiles')));
+      return;
+    }
+    const list = h('div', { class: 'recent-list' });
+    for (const f of files) {
+      const exp = workspaceExportInfo(f.mimeType);
+      const badgeTxt = exp ? exp.ext.toUpperCase() : (f.name.split('.').pop() || 'FILE').toUpperCase().slice(0, 4);
+      const badgeCol = badgeTxt === 'XLSX' || badgeTxt === 'XLS' ? '#1f9d55' : badgeTxt === 'DOCX' ? '#2f5bea' : badgeTxt === 'PPTX' ? '#e2733b' : '#e5484d';
+      const row = h('button', {
+        class: 'recent recent-open drive-import-row',
+        'data-testid': 'drive-import-item',
+        onclick: async () => {
+          row.setAttribute('disabled', 'true');
+          try {
+            toast(t('opening'), 2000);
+            const { bytes, filename } = await importDriveFile(drive, f);
+            const { importFile } = await import('../main');
+            m.close();
+            await importFile(new File([bytes as BlobPart], filename));
+          } catch (e) {
+            row.removeAttribute('disabled');
+            toast(t('cannotOpen', { msg: (e as Error).message }), 4000);
+          }
+        },
+      },
+        h('span', { class: 'badge', style: { background: badgeCol } }, badgeTxt),
+        h('span', { class: 'recent-text' },
+          h('strong', {}, f.name),
+          h('small', { class: 'muted' }, exp ? exp.label : (f.mimeType || 'Google Drive')),
+        ),
+      );
+      list.append(row);
+    }
+    box.replaceChildren(list);
+  } catch (e) {
+    box.replaceChildren(h('p', { class: 'error' }, (e as Error).message));
+  }
+}
+
 export async function openSyncSettings() {
   preloadGis().catch(() => { /* offline: the button reports it */ });
   const body = h('div', { class: 'sync-settings stack' });
@@ -91,6 +140,7 @@ export async function openSyncSettings() {
           tok?.email ? h('p', { 'data-testid': 'sync-account' }, t('syncSignedInAs', { email: tok.email })) : null,
           h('label', { class: 'sync-toggle' }, h('input', { type: 'checkbox', 'data-testid': 'sync-toggle', checked: syncEnabled(), onchange: async (e: Event) => { await setEnabled((e.target as HTMLInputElement).checked); render(); } }), ' ' + t('syncEnabled')),
           h('button', { class: 'btn', 'data-testid': 'sync-now', onclick: async () => { if (['auth', 'scope'].includes(getStatus().status)) await signInFlow(); else await syncNow(); render(); } }, '🔄 ' + t('syncNow')),
+          h('button', { class: 'btn', 'data-testid': 'drive-import-btn', onclick: async () => { m.close(); await openDriveImportModal(); } }, '📥 Google Drive (Sheets / Docs / Slides)'),
           h('button', { class: 'btn', 'data-testid': 'sync-signout', onclick: async () => { await setEnabled(false); await signOut(); m.close(); toast(t('syncSignedOut')); } }, t('syncSignOut')),
         ]
         : [

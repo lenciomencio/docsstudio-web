@@ -28,7 +28,7 @@ export const TYPE_INFO: Record<DocType, { label: string; icon: string; color: st
 };
 
 const app = document.getElementById('app')!;
-export const APP_VERSION = '1.8';
+export const APP_VERSION = '1.9';
 
 function langSwitch() {
   const sel = h('select', { class: 'lang-select', 'data-testid': 'lang-select', 'aria-label': t('language') },
@@ -134,7 +134,7 @@ async function home() {
   const isIos = /iPhone|iPad|iPod/.test(navigator.userAgent);
   const standalone = matchMedia('(display-mode: standalone)').matches || (navigator as any).standalone;
   const page = h('div', { class: 'home' },
-    h('header', { class: 'home-head' }, h('div', { class: 'logo' }, 'D'), h('div', {}, h('h1', {}, 'DocsStudio'), h('p', { class: 'muted' }, t('tagline'))), syncChip(), langSwitch()),
+    h('header', { class: 'home-head' }, h('div', { class: 'logo' }, h('img', { class: 'logo-img', src: './icons/icon-192.png', alt: 'DocsStudio' })), h('div', {}, h('h1', {}, 'DocsStudio'), h('p', { class: 'muted' }, t('tagline'))), syncChip(), langSwitch()),
     h('div', { class: 'home-actions' }, openBtn, scanBtn),
     h('h2', { class: 'section' }, t('newDocument')),
     h('div', { class: 'new-grid' },
@@ -166,6 +166,23 @@ async function home() {
       none.style.display = shown ? 'none' : '';
     };
   }
+}
+
+/** Opens a large PDF directly from a local byte-range stream URL without loading it into RAM or IndexedDB. */
+export async function openStreamPdf(name: string, streamUrl: string, streamSize?: number) {
+  app.replaceChildren(h('div', { class: 'loading' }, t('opening')));
+  const { mount } = await loaders.pdf();
+  const meta: Meta = { id: 'stream-' + newId(), name, type: 'pdf', updated: Date.now(), size: streamSize };
+  document.title = meta.name + ' · DocsStudio';
+  const root = h('div', { class: 'editor editor-pdf' });
+  app.replaceChildren(root);
+  const api: EditorApi = {
+    meta,
+    persist: async () => { /* streamed large PDFs stay disk-backed on the device */ },
+    rename: async (n) => { meta.name = n; document.title = n + ' · DocsStudio'; },
+    back: () => { if (bridge && !androidHome) bridge.close(); else location.hash = '#/'; },
+  };
+  cleanup = mount(root, { srcs: [], streamUrl, streamSize, pages: [], annots: {}, flatten: false }, api);
 }
 
 async function openEditor(id: string) {
@@ -224,6 +241,10 @@ async function androidBoot() {
   }
   if (launch.mode === 'new' && (launch.type === 'xlsx' || launch.type === 'pptx')) { await newOf(launch.type); return; }
   if (launch.mode === 'open') {
+    if (launch.ext === 'pdf' && launch.streamUrl) {
+      await openStreamPdf(launch.name || 'document', String(launch.streamUrl), typeof launch.size === 'number' ? launch.size : undefined);
+      return;
+    }
     const bytes = base64ToBytes(bridge.readLaunchFile());
     const file = new File([bytes as BlobPart], (launch.name || 'file') + '.' + (launch.ext || 'xlsx'));
     await importFile(file);

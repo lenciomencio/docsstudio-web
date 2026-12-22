@@ -2,7 +2,7 @@
 // in an offline WebView. window.DocsAndroid only exists inside that app.
 export interface AndroidBridge {
   getLang(): string;
-  /** JSON: { mode: 'new', type: 'xlsx'|'pptx' } | { mode: 'open', name: string, ext: string } | { mode: 'resume', id: string } */
+  /** JSON: { mode: 'new', type: 'xlsx'|'pptx' } | { mode: 'open', name: string, ext: string, streamUrl?: string, size?: number } | { mode: 'resume', id: string } */
   getLaunch(): string;
   /** base64 of the file to import when launch.mode === 'open' */
   readLaunchFile(): string;
