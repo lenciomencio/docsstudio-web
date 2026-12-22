@@ -177,8 +177,12 @@ test.describe('DocsStudio 6.0 — Full Mobile E2E Audit (390×844)', () => {
       await page.getByTestId('lang-select').selectOption(lang);
       const home = page.locator('.home');
       for (const e of expected) await expect(home).toContainText(e);
-      const txt = (await home.innerText()) + ' ' + (await page.getByTestId('global-search').getAttribute('placeholder'));
-      for (const bad of ['PDF alati', 'Uporedi dokumente', 'Sef (AES', 'Kanta za smeće', 'Šifrovana kopija', 'Wi-Fi prenos', 'Pretraži sadržaj', 'Digitalni novčanik', 'Računi kroz vrijeme', 'Šabloni', 'Radni sati']) expect(txt).not.toContain(bad);
+      const pills = await page.locator('.tag-pill').allInnerTexts();
+      expect(pills).not.toContain('Sve');
+      const overflow = await page.locator('.v6-hub-btn').evaluateAll(els => els.filter(el => el.scrollWidth > el.clientWidth + 2).map(el => el.textContent));
+      expect(overflow).toEqual([]);
+      const txt = (await page.evaluate(() => document.body.innerText)) + ' ' + (await page.getByTestId('global-search').getAttribute('placeholder'));
+      for (const bad of ['Faktura / Račun', 'Spremna tabela', 'Osnovna struktura', 'Zvanično pismo', 'Mjesečni budžet', 'Evidencija troškova', 'Praćenje dnevnih', 'Porez', 'Zdravlje', 'Ugovor', 'PDF alati', 'Uporedi dokumente', 'Sef (AES', 'Kanta za smeće', 'Šifrovana kopija', 'Wi-Fi prenos', 'Pretraži sadržaj', 'Digitalni novčanik', 'Računi kroz vrijeme', 'Šabloni', 'Radni sati']) expect(txt).not.toContain(bad);
     });
   }
 });

@@ -1,4 +1,4 @@
-import { tr } from './i18n6';
+import { tr, trx } from './i18n6';
 import './style.css';
 import { h, toast, confirmBox, pickFile, ask, fmtSize, closeTopOverlay, closeAllOverlays } from './ui';
 import { LANGS, isLang, t, getLang, setLang, onLangChange, locale, Lang } from './i18n';
@@ -306,7 +306,7 @@ async function home() {
       ...((await import('./core/templates')).TEMPLATES.map(tpl =>
         h('button', { class: 'tpl-card', 'data-testid': 'tpl-' + tpl.id, onclick: () => createDoc(tpl.type, tpl.title, tpl.buildState()) },
           h('span', { class: 'tpl-icon' }, tpl.icon),
-          h('span', { class: 'tpl-meta' }, h('strong', {}, tpl.title), h('small', { class: 'muted' }, tpl.subtitle)),
+          h('span', { class: 'tpl-meta' }, h('strong', {}, trx(tpl.id + ':t', tpl.title)), h('small', { class: 'muted' }, trx(tpl.id + ':s', tpl.subtitle))),
         ),
       )),
     ),
@@ -389,11 +389,11 @@ async function home() {
 
   function renderTagBar() {
     tagBar.replaceChildren(
-      h('button', { class: 'tag-pill' + (activeTag === 'ALL' ? ' on' : ''), onclick: () => { activeTag = 'ALL'; renderTagBar(); renderRecentList(); } }, 'Sve'),
+      h('button', { class: 'tag-pill' + (activeTag === 'ALL' ? ' on' : ''), onclick: () => { activeTag = 'ALL'; renderTagBar(); renderRecentList(); } }, trx('tag:ALL', 'Sve')),
       ...DOC_TAGS.map(tg => h('button', {
         class: 'tag-pill' + (activeTag === tg ? ' on' : ''),
         onclick: () => { activeTag = tg; renderTagBar(); renderRecentList(); },
-      }, tg)),
+      }, trx('tag:' + tg, tg))),
     );
   }
   renderTagBar();

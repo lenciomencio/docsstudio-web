@@ -502,3 +502,5 @@ html.android .pdf-page .textLayer, html.android .pdf-page .textLayer :is(span, b
 .v6-convert-card { display: flex; flex-direction: column; gap: 3px; padding: 10px 12px; border-radius: 12px; border: 1px solid var(--border); background: var(--bg); color: var(--fg); cursor: pointer; text-align: left; }
 .v6-convert-card:hover { border-color: var(--accent, #2563eb); }
 .doc-status-badge { display: inline-block; margin-left: 6px; padding: 1px 6px; border-radius: 999px; font-size: 10.5px; font-weight: 600; color: #fff; vertical-align: middle; }
+.v6-hub-btn { min-width: 0; overflow-wrap: anywhere; hyphens: auto; }
+.v6-hub-btn > span { min-width: 0; overflow-wrap: anywhere; }
