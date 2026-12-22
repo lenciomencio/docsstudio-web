@@ -10,7 +10,7 @@ import { t71 } from '../i18n71';
 
 import { isPrivateHost } from '../utils/wifiPairing';
 
-export type AiProviderId = 'gemini' | 'groq' | 'xai' | 'openrouter' | 'deepseek' | 'local';
+export type AiProviderId = 'gemini' | 'groq' | 'xai' | 'openrouter' | 'deepseek' | 'mistral' | 'cerebras' | 'github' | 'sambanova' | 'local';
 
 export interface AiProviderInfo {
   id: AiProviderId;
@@ -62,6 +62,10 @@ export const AI_PROVIDERS: Record<AiProviderId, AiProviderInfo> = {
     keyPlaceholder: 'sk-...',
     helpUrl: 'https://platform.deepseek.com/api_keys',
   },
+  mistral: { id: 'mistral', name: 'Mistral (besplatni tier)', badge: 'Mistral', defaultModel: 'mistral-small-latest', keyPlaceholder: '...', helpUrl: 'https://console.mistral.ai/api-keys/' },
+  cerebras: { id: 'cerebras', name: 'Cerebras (besplatni tier)', badge: 'Cerebras', defaultModel: 'llama-3.3-70b', keyPlaceholder: 'csk-...', helpUrl: 'https://cloud.cerebras.ai/' },
+  github: { id: 'github', name: 'GitHub Models (besplatni tier)', badge: 'GitHub', defaultModel: 'openai/gpt-4.1-mini', keyPlaceholder: 'github_pat_...', helpUrl: 'https://github.com/settings/tokens' },
+  sambanova: { id: 'sambanova', name: 'SambaNova (besplatni tier)', badge: 'SambaNova', defaultModel: 'Meta-Llama-3.3-70B-Instruct', keyPlaceholder: '...', helpUrl: 'https://cloud.sambanova.ai/apis' },
   // Runs on the user's own computer; needs a started server there. This is NOT the built-in offline assistant.
   local: {
     id: 'local',
@@ -153,7 +157,13 @@ export function extractSafeContext(text: string, maxChars = 18_000): { text: str
 }
 
 /** Optional parts of a request: more instructions, a page picture (base64 JPEG) and a JSON answer. */
-export interface AiExtra { system?: string; imageJpg?: string; json?: boolean }
+export interface AiExtra {
+  system?: string; imageJpg?: string; json?: boolean;
+  /** Called when the selected cloud provider hit a limit/outage and another saved key took over. */
+  onFailover?: (from: AiProviderId, to: AiProviderId, reason: string) => void;
+  /** Disable automatic failover (e.g. when testing one specific key). */
+  noFailover?: boolean;
+}
 /** Whether the chosen model can look at pictures. Unknown models get the measured page layout as text instead. */
 export function modelSeesImages(provider: AiProviderId, model: string): boolean {
   const m = (model || AI_PROVIDERS[provider].defaultModel).toLowerCase();
@@ -163,6 +173,10 @@ export function modelSeesImages(provider: AiProviderId, model: string): boolean 
     if (m === 'openrouter/free' || m.startsWith('deepseek/')) return /vision|-vl\b/.test(m);
     return /vision|llava|llama-?4|-vl\b|vl:|scout|maverick|gemma-?3|gpt-4o|gpt-4\.1|gpt-5|claude|gemini|pixtral|qwen.*vl/.test(m);
   }
+  if (provider === 'mistral') return /pixtral|mistral-(?:small|medium)-(?:latest|2[5-9])/.test(m);
+  if (provider === 'cerebras') return /vision|-vl\b|scout|maverick|llama-?4/.test(m);
+  if (provider === 'github') return /gpt-4o|gpt-4\.1|gpt-5|vision|llama-?4|phi-4-multimodal|-vl\b/.test(m);
+  if (provider === 'sambanova') return /vision|-vl\b|scout|maverick|llama-?4/.test(m);
   if (provider === 'xai') return /vision|grok-(?:[4-9]|\d{2})/.test(m);
   return /vision|llava|llama-?4|-vl\b|vl:|scout|maverick|gemma-?3|minicpm-v|moondream/.test(m);
 }
@@ -216,6 +230,10 @@ export function buildAiRequest(
     ? 'https://api.groq.com/openai/v1/chat/completions'
     : provider === 'openrouter' ? 'https://openrouter.ai/api/v1/chat/completions'
     : provider === 'deepseek' ? 'https://api.deepseek.com/chat/completions'
+    : provider === 'mistral' ? 'https://api.mistral.ai/v1/chat/completions'
+    : provider === 'cerebras' ? 'https://api.cerebras.ai/v1/chat/completions'
+    : provider === 'github' ? 'https://models.github.ai/inference/chat/completions'
+    : provider === 'sambanova' ? 'https://api.sambanova.ai/v1/chat/completions'
     : 'https://api.x.ai/v1/chat/completions';
 
   const body = {
@@ -257,6 +275,44 @@ export function parseAiResponse(provider: AiProviderId, json: any): string {
   throw new Error(json?.error?.message || 'Prazan odgovor od AI API-ja');
 }
 
+export class AiHttpError extends Error {
+  constructor(message: string, public status: number) { super(message); this.name = 'AiHttpError'; }
+}
+
+/** Cloud failover order: free-friendly tiers first. Never contains 'local'. */
+export const AI_FAILOVER_ORDER: AiProviderId[] = ['gemini', 'groq', 'mistral', 'cerebras', 'openrouter', 'github', 'sambanova', 'deepseek', 'xai'];
+
+const QUOTA_RE = /quota|rate.?limit|too many requests|credit|balance|exhaust|insufficient|billing|limit reached/i;
+
+/** Whether an error should make DocsStudio try the next saved cloud key. 400 / aborts never fail over. */
+export function isFailoverError(e: unknown): boolean {
+  const err = e as { name?: string; status?: number; message?: string } | null;
+  if (!err) return false;
+  if (err.name === 'AbortError') return false;
+  const msg = String(err.message ?? '');
+  if (typeof err.status === 'number') {
+    if ([429, 402, 500, 502, 503, 504].includes(err.status)) return true;
+    if (err.status === 403) return QUOTA_RE.test(msg);
+    return false;
+  }
+  if (err.name === 'TypeError') return true; // fetch network failure
+  return QUOTA_RE.test(msg);
+}
+
+async function callAiOnce(provider: AiProviderId, apiKey: string, model: string, messages: AiMessage[], docContext: string | undefined, extra: AiExtra, localUrl?: string): Promise<string> {
+  if (provider !== 'local' && !apiKey.trim()) throw new Error(t71('aiNeedKey'));
+  const req = buildAiRequest(provider, apiKey.trim(), model, messages, docContext, localUrl, extra);
+  let res: Response;
+  try { res = await fetch(req.url, req.init); }
+  catch (e) { throw provider === 'local' ? new Error(t71('localNoAnswer')) : e; }
+  const json = await res.json().catch(() => null);
+  if (!res.ok) {
+    const errMsg = json?.error?.message || json?.message || ('HTTP ' + res.status);
+    throw new AiHttpError(errMsg, res.status);
+  }
+  return parseAiResponse(provider, json);
+}
+
 export async function callAi(
   provider: AiProviderId,
   apiKey: string,
@@ -266,17 +322,32 @@ export async function callAi(
   extra: AiExtra = {},
 ): Promise<string> {
   if (provider !== 'local' && getAiPrivacy() === 'local_only') throw new Error(t71('aiLocalOnlyBlocked'));
-  if (provider !== 'local' && !apiKey.trim()) throw new Error(t71('aiNeedKey'));
-  const req = buildAiRequest(provider, apiKey.trim(), model, messages, docContext, loadAiSettings().localUrl, extra);
-  let res: Response;
-  try { res = await fetch(req.url, req.init); }
-  catch (e) { throw provider === 'local' ? new Error(t71('localNoAnswer')) : e; }
-  const json = await res.json().catch(() => null);
-  if (!res.ok) {
-    const errMsg = json?.error?.message || json?.message || ('HTTP ' + res.status);
-    throw new Error(errMsg);
+  const settings = loadAiSettings();
+  const { onFailover, noFailover, ...base } = extra;
+  // PRIVACY: local (PC / LAN) never fails over to a cloud provider.
+  if (provider === 'local' || noFailover) return callAiOnce(provider, apiKey, model, messages, docContext, base, settings.localUrl);
+  const tried: string[] = [];
+  let lastErr: unknown;
+  try { return await callAiOnce(provider, apiKey, model, messages, docContext, base, settings.localUrl); }
+  catch (e) {
+    if (!isFailoverError(e)) throw e;
+    lastErr = e; tried.push(AI_PROVIDERS[provider].badge + ': ' + ((e as Error).message || 'greška'));
   }
-  return parseAiResponse(provider, json);
+  let from: AiProviderId = provider;
+  const candidates = AI_FAILOVER_ORDER.filter(p => p !== provider && !!settings.apiKeys[p]?.trim());
+  for (const p of candidates) {
+    const m = AI_PROVIDERS[p].defaultModel;
+    const ex: AiExtra = { ...base };
+    if (ex.imageJpg && !modelSeesImages(p, m)) delete ex.imageJpg;
+    try { onFailover?.(from, p, (lastErr as Error)?.message ?? ''); } catch { /* UI callback must not break */ }
+    try { return await callAiOnce(p, settings.apiKeys[p]!, m, messages, docContext, ex); }
+    catch (e) {
+      if (!isFailoverError(e)) throw e;
+      lastErr = e; from = p; tried.push(AI_PROVIDERS[p].badge + ': ' + ((e as Error).message || 'greška'));
+    }
+  }
+  if (!candidates.length) throw lastErr;
+  throw new Error('Svi sačuvani AI ključevi su odbili zahtjev (' + tried.join('; ') + ').');
 }
 
 /** Variant A: 1-tap share to Grok Bot (Android Intent.ACTION_SEND via bridge, or Web Share / clipboard fallback). */

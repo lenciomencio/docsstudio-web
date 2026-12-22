@@ -320,7 +320,7 @@ export function attachAiControls(root: HTMLElement, ctx: AiDocContext): { button
             const key = cur.apiKeys[cur.provider] || '';
             if (!aiReady(cur)) { testStatus.textContent = t71('aiNeedKey'); testStatus.className = 'error'; return; }
             testStatus.textContent = t71('working'); testStatus.className = 'muted';
-            const reply = await callAi(cur.provider, key, cur.model, [{ role: 'user', content: 'Odgovori samo sa: OK' }]);
+            const reply = await callAi(cur.provider, key, cur.model, [{ role: 'user', content: 'Odgovori samo sa: OK' }], undefined, { noFailover: true });
             testStatus.textContent = '✓ ' + t71('apWorks') + ' (' + AI_PROVIDERS[cur.provider].badge + '): ' + reply.slice(0, 40);
             testStatus.className = '';
           } catch (e) {

@@ -113,10 +113,16 @@ export function openPdfTranslateModal(o: PdfTranslateModalOptions) {
           mask = c.redacted;
         }
         const target = langs.find(l => l.code === lang.value)!.value;
+        let active = s.provider; let activeModel = s.model;
         translate = async a => {
           const r = mask ? maskForRoundTrip(a.map((x, i) => '[[' + (i + 1) + ']] ' + x).join('\n')) : null;
           const texts = r ? parseNumbered(r.masked, a.length) : a;
-          const reply = await callAi(s.provider, s.apiKeys[s.provider] ?? '', s.model, [{ role: 'user', content: translatePrompt(texts, target) }]);
+          const reply = await callAi(active, s.apiKeys[active] ?? '', activeModel, [{ role: 'user', content: translatePrompt(texts, target) }], undefined, {
+            onFailover: (from, to) => {
+              active = to; activeModel = AI_PROVIDERS[to].defaultModel;
+              toast(AI_PROVIDERS[from].badge + ' → ' + AI_PROVIDERS[to].badge, 3000);
+            },
+          });
           return parseNumbered(r ? r.restore(reply) : reply, a.length);
         };
       }
