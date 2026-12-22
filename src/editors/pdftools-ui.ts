@@ -4,7 +4,7 @@ import { t as tr, getLang } from '../i18n';
 import { t7 } from '../i18n7';
 import * as pdfjs from 'pdfjs-dist/legacy/build/pdf.mjs';
 import { h, modal, toast, pickFile, readAsDataURL, loadImageScaled, fmtSize } from '../ui';
-import { exportFile, safeName } from '../share';
+import { exportFile, printPdfBytes, safeName } from '../share';
 import { bridge, bytesToBase64 } from '../android';
 import type { PdfCtx, PRef } from './pdf';
 import { docOpts } from './pdf';
@@ -382,16 +382,9 @@ function compressDialog(ctx: PdfCtx) {
     exportFile(ctx.name(), 'pdf', async () => out);
   }, 'compress-ok');
 }
-async function printPdf(ctx: PdfCtx) {
+export async function printPdf(ctx: PdfCtx) {
   const bytes = await ctx.bakeAll();
-  const br = bridge as any;
-  if (br) { br.saveFile(safeName(ctx.name(), 'pdf'), 'application/pdf', bytesToBase64(bytes), 'print'); return; }
-  if (isIOS()) { toast(tr('printIosHint'), 5000); exportFile(ctx.name(), 'pdf', async () => bytes); return; }
-  const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: 'application/pdf' }));
-  const fr = h('iframe', { 'data-testid': 'print-frame', style: { position: 'fixed', right: '0', bottom: '0', width: '1px', height: '1px', border: '0', opacity: '0' }, src: url }) as HTMLIFrameElement;
-  fr.onload = () => { try { fr.contentWindow!.focus(); fr.contentWindow!.print(); } catch { window.open(url, '_blank'); } };
-  document.body.appendChild(fr);
-  setTimeout(() => { fr.remove(); URL.revokeObjectURL(url); }, 120_000);
+  await printPdfBytes(bytes, ctx.name());
 }
 
 // ---------- OCR (tesseract.js; language data is downloaded once and cached by the browser) ----------

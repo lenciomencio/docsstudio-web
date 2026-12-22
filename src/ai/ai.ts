@@ -4,7 +4,7 @@
 // SECURITY: User API keys are stored ONLY in localStorage on this device.
 // They are NEVER stored in IndexedDB, NEVER synced to Google Drive, and NEVER embedded in builds.
 
-import { bridge, bytesToBase64 } from '../android';
+import { bridge, bytesToBase64, copyTextToClipboard } from '../android';
 import { toast } from '../ui';
 import { t71 } from '../i18n71';
 
@@ -254,10 +254,9 @@ export async function shareTextToGrokBot(text: string, title = 'DocsStudio'): Pr
       if ((e as Error).name === 'AbortError') return;
     }
   }
-  try {
-    await navigator.clipboard.writeText(clean);
+  if (await copyTextToClipboard(clean)) {
     toast('Tekst je kopiran u clipboard — zalijepi ga u Grok Bot chat ✓', 3500);
-  } catch {
+  } else {
     toast('Kopiraj tekst ručno i pošalji Grok Botu.', 3500);
   }
 }

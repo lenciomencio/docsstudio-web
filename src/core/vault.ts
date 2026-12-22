@@ -1,7 +1,7 @@
 import { h, modal, toast } from '../ui';
 import { encryptJson, decryptJson, encryptBytes, decryptBytes, EncryptedBlob, isEncryptedBlob } from '../utils/crypto';
 import { migratePlaintextFormsProfile, unlockEncryptedFormsProfile, lockEncryptedFormsProfile, decryptFormsProfileToPlaintext } from './forms';
-import { setSecureScreen, printDocument } from '../android';
+import { setSecureScreen, printDocument, copyTextToClipboard } from '../android';
 import { t7 } from '../i18n7';
 
 export const DOC_TAGS = ['Faktura', 'Ugovor', 'Porez', 'Zdravlje', 'Lično', 'Posao'] as const;
@@ -502,8 +502,8 @@ export function showRecoveryKeyModal(recoveryKey: string, onDone: () => void, ke
         class: 'btn',
         'data-testid': 'vault-copy-recovery',
         onclick: async () => {
-          try { await navigator.clipboard?.writeText(recoveryKey); toast(t7('copied')); }
-          catch { toast(recoveryKey, 4000); }
+          if (await copyTextToClipboard(recoveryKey)) toast(t7('copied'));
+          else toast(recoveryKey, 4000);
         },
       }, t7('vaultRecoveryCopy')),
       h('button', {

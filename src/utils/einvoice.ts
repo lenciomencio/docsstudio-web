@@ -1,4 +1,5 @@
 // Offline German E-Invoice parser: XRechnung (CII & UBL) + ZUGFeRD / Factur-X embedded in PDF.
+import { copyTextToClipboard } from '../android';
 import { h, modal, toast } from '../ui';
 import { exportIcsEvent } from './deadlines';
 import { openGiroCodeModal } from './girocode';
@@ -258,8 +259,8 @@ export async function extractZugferdFromPdf(pdfBytes: Uint8Array): Promise<Parse
 /** Displays a clean German/Serbian E-Invoice summary modal with 1-tap Calendar (.ics) and GiroCode QR. */
 export function openEInvoiceModal(inv: ParsedEInvoice, docName?: string) {
   const copy = async (val: string, label: string) => {
-    try { await navigator.clipboard.writeText(val); toast('Kopirano: ' + label, 1800); }
-    catch { toast(label + ': ' + val, 3000); }
+    if (await copyTextToClipboard(val)) toast('Kopirano: ' + label, 1800);
+    else toast(label + ': ' + val, 3000);
   };
 
   const rows: [string, string | undefined][] = [

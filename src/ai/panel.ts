@@ -1,3 +1,4 @@
+import { copyTextToClipboard } from '../android';
 import { h, choose, modal, toast } from '../ui';
 import { renderMarkdown } from './md';
 import {
@@ -307,7 +308,7 @@ export function attachAiControls(root: HTMLElement, ctx: AiDocContext): { button
           m.role === 'assistant'
             ? h('div', { class: 'ai-msg-actions' },
                 h('button', { class: 'ai-mini-btn', onclick: async () => {
-                  try { await navigator.clipboard.writeText(m.content); toast(t71('copied')); } catch { toast(t71('copyFail')); }
+                  if (await copyTextToClipboard(m.content)) toast(t71('copied')); else toast(t71('copyFail'));
                 } }, '📋 ' + t71('copy')),
                 ctx.insertText
                   ? h('button', { class: 'ai-mini-btn', onclick: () => { ctx.insertText!(m.content); toast(t71('saved')); } }, '➕ ' + t71('insert'))

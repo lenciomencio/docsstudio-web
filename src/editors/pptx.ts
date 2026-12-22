@@ -1,7 +1,7 @@
 import { t, getLang } from '../i18n';
 import { h, debounce, choose, confirmBox, pickFile, readAsDataURL, loadImageScaled, toast } from '../ui';
 import { topbar, tb } from './common';
-import { exportFile, safeName, MIME } from '../share';
+import { exportFile, printPdfBytes, safeName, MIME } from '../share';
 import { attachAiControls } from '../ai/panel';
 import type { EditorApi } from '../main';
 import { Pres, PSlide, PElement, newSlide, uid, presToPptx } from '../core/pptmodel';
@@ -210,7 +210,12 @@ export function mount(root: HTMLElement, pres: Pres, api: EditorApi) {
       bytes: await presToPptx(pres),
     }),
   });
-  root.append(topbar(api, [...aiCtrl.buttons, playBtn, exportBtn]), elBar, main, thumbs);
+  const printBtn = h('button', { class: 'icon-btn', title: t('print'), 'aria-label': t('print'), 'data-testid': 'pptx-print-btn', onclick: async () => {
+    save.flush();
+    const [{ presToPdf }, { loadFonts }] = await Promise.all([import('../core/office2pdf'), import('../fonts')]);
+    await printPdfBytes(await presToPdf(pres, await loadFonts()), api.meta.name);
+  } }, '🖨️');
+  root.append(topbar(api, [...aiCtrl.buttons, playBtn, printBtn, exportBtn]), elBar, main, thumbs);
   const onResize = debounce(() => { draw(); }, 150);
   window.addEventListener('resize', onResize);
   requestAnimationFrame(() => { draw(); drawBar(); drawThumbs(); });

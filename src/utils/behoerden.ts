@@ -1,6 +1,7 @@
 // Behörden-Assistent 2.0: 12 German institutions, plain-language breakdown, missing-docs checklist,
 // formal German reply generator, and PDF submission packet builder with Anlagenverzeichnis (100% offline).
 import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
+import { copyTextToClipboard } from '../android';
 import { h, modal, toast } from '../ui';
 import { listRecent, getData } from '../store';
 import { extractDeadlines, exportIcsEvent, type DetectedDeadline } from './deadlines';
@@ -804,7 +805,7 @@ export async function openBehoerdenModal(opts: {
       h('button', {
         class: 'btn',
         onclick: async () => {
-          try { await navigator.clipboard.writeText(replyArea.value); toast(t7('copied')); } catch { toast(t7('copy')); }
+          if (await copyTextToClipboard(replyArea.value)) toast(t7('copied')); else toast(t7('copy'));
         },
       }, '📋 ' + t7('copy')),
       opts.onCreateReplyDoc ? h('button', {

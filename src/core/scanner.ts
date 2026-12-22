@@ -1,3 +1,4 @@
+import { copyTextToClipboard } from '../android';
 import { h, modal, pickFile, readAsDataURL, loadImageScaled, toast } from '../ui';
 import { dataUrlBytes } from './pdfops';
 import { imagesToPdf, addInvisibleText } from './pdftools';
@@ -386,7 +387,7 @@ export function openScannerModal(onCreatePdf: (bytes: Uint8Array, name: string) 
           ocrResultBox.replaceChildren(
             ta,
             h('div', { class: 'row wrap' },
-              h('button', { class: 'btn', onclick: async () => { try { await navigator.clipboard.writeText(ta.value); toast('Tekst kopiran ✓'); } catch { toast('Kopiraj ručno'); } } }, '📋 Kopiraj'),
+              h('button', { class: 'btn', onclick: async () => { if (await copyTextToClipboard(ta.value)) toast('Tekst kopiran ✓'); else toast('Kopiraj ručno'); } }, '📋 Kopiraj'),
               h('button', { class: 'btn primary', onclick: async () => {
                 const html = ta.value.split(/\n{2,}/).map(p => '<p>' + p.replace(/</g, '&lt;').replace(/\n/g, '<br>') + '</p>').join('');
                 m.close();

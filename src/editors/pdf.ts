@@ -3,7 +3,7 @@ import { t as tr } from '../i18n';
 import * as pdfjs from 'pdfjs-dist/legacy/build/pdf.mjs';
 import workerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
 import { h, s, debounce, modal, ask, toast, pickFile, confirmBox, choose, readAsDataURL, loadImageScaled, registerReader, unregisterReader, closeAllOverlays } from '../ui';
-import { bridge, printDocument } from '../android';
+import { bridge } from '../android';
 import { topbar } from './common';
 import { exportFile, safeName } from '../share';
 import { attachAiControls } from '../ai/panel';
@@ -229,7 +229,7 @@ export function mount(root: HTMLElement, state: State, api: EditorApi) {
       bytes: await bakeAll(),
     }),
   });
-  const printBtn = h('button', { class: 'icon-btn', title: 'Print', 'aria-label': 'Print', 'data-testid': 'pdf-print-btn', onclick: () => printDocument(api.meta.name) }, '🖨️');
+  const printBtn = h('button', { class: 'icon-btn', title: tr('print'), 'aria-label': tr('print'), 'data-testid': 'pdf-print-btn', onclick: () => void doPrint() }, '🖨️');
   root.append(topbar(api, [...aiCtrl.buttons, formBtn, pagesBtn, toolsBtn, printBtn, exportBtn]), viewbar, searchBar, banner, scroll, bottom);
   document.body.append(selBar, annotBar);
 
@@ -1564,6 +1564,7 @@ export function mount(root: HTMLElement, state: State, api: EditorApi) {
     openCopyText: () => openCopyText(), goToPage, pendingRedactions,
   };
   async function openTools() { deselect(); const { openToolsPanel } = await import('./pdftools-ui'); openToolsPanel(ctx); }
+  async function doPrint() { deselect(); const { printPdf } = await import('./pdftools-ui'); await printPdf(ctx); }
 
   async function doExport() {
     save.flush();

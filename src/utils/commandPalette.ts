@@ -42,7 +42,11 @@ export async function openCommandPalette(cbs: CommandPaletteCallbacks) {
     { id: 'cmd-new-docx', label: t7('cmdNewWord'), group: 'modules', keywords: 'new word docx document', run: () => cbs.onNewDoc('docx') },
     { id: 'cmd-new-xlsx', label: t7('cmdNewExcel'), group: 'modules', keywords: 'new excel xlsx sheet', run: () => cbs.onNewDoc('xlsx') },
     { id: 'cmd-new-pptx', label: t7('cmdNewPptx'), group: 'modules', keywords: 'new pptx presentation slides', run: () => cbs.onNewDoc('pptx') },
-    { id: 'cmd-print', label: t7('cmdPrint'), group: 'modules', keywords: 'print stampaj drucken', run: () => printDocument('DocsStudio') },
+    { id: 'cmd-print', label: t7('cmdPrint'), group: 'modules', keywords: 'print stampaj drucken', run: () => {
+      const editorPrintBtn = document.querySelector<HTMLButtonElement>('[data-testid="pdf-print-btn"], [data-testid="pptx-print-btn"], [data-testid="docx-print-btn"], [data-testid="xlsx-print-btn"]');
+      if (editorPrintBtn) editorPrintBtn.click();
+      else printDocument('DocsStudio');
+    } },
     { id: 'cmd-backup', label: t7('backupTitle'), group: 'modules', keywords: 'backup export dsbackup', run: cbs.onBackup },
     { id: 'cmd-trash', label: t7('trashTitle'), group: 'modules', keywords: 'trash kanta papierkorb', run: cbs.onTrash },
   ];

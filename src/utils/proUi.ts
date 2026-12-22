@@ -2,7 +2,7 @@
 import { h, modal, toast, confirmBox } from '../ui';
 import { t71, type K71 } from '../i18n71';
 import { listRecent } from '../store';
-import { printDocument } from '../android';
+import { printPdfBytes } from '../share';
 import { formatIsoDE, BUNDESLAENDER, getSelectedBundesland, setSelectedBundesland, type BundeslandCode } from './holidays';
 import { analyzeBescheid, loadTermine, saveTermin, deleteTermin, newTermin, terminSummaryBlocks, TERMIN_DOCS, TERMIN_KINDS, type TerminKind, type TerminRec, type TerminItem } from './behoerdenPro';
 import { loadCases, addDeadline, linkDoc, linkContract, buildCaseTimeline, addNote } from './cases';
@@ -96,8 +96,9 @@ export function openTerminModal(onChanged?: () => void) {
       muted(t71('tmPinNote')),
       h('div', { class: 'row wrap' }, btn('📄 ' + t71('tmSummary'), 'termin-pdf', () => exportFile('Termin_' + t.dateISO, 'pdf', summary), 'primary'), btn('🖨️ ' + t71('print'), 'termin-print', async () => {
         const { storeNewPdf } = await import('./kit71');
-        const id = await storeNewPdf(await summary(), 'Termin_' + t.dateISO);
-        location.hash = '#/edit/' + id; setTimeout(() => printDocument('Termin'), 1800);
+        const bytes = await summary();
+        await storeNewPdf(bytes, 'Termin_' + t.dateISO);
+        await printPdfBytes(bytes, 'Termin_' + t.dateISO);
       }), btn('📅 .ics', 'termin-ics', () => { if (isIso(t.dateISO)) saveIcs('Termin_' + t.dateISO, [{ title: t.title + (t.time ? ' ' + t.time : ''), iso: t.dateISO, description: [t.place, t.number].filter(Boolean).join('\n') }]); })));
   };
   list();

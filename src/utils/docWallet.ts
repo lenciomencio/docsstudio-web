@@ -1,7 +1,8 @@
 // Digitalni novčanik dokumenata: encrypted personal & family ID/contract cards + 90/60/30-day expiry alerts.
 import { h, modal, toast, confirmBox } from '../ui';
 import { listRecent } from '../store';
-import { setSecureScreen } from '../android';
+import { bytesToBase64, getAndroidBridge, setSecureScreen } from '../android';
+import { download } from '../share';
 import { t7 } from '../i18n7';
 import { getLang } from '../i18n';
 
@@ -203,13 +204,13 @@ export function isWalletEncrypted(
 }
 
 function downloadIcsText(ics: string, filename: string) {
-  const blob = new Blob([ics], { type: 'text/calendar;charset=utf-8' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1500);
+  const bytes = new TextEncoder().encode(ics);
+  const br = getAndroidBridge();
+  if (br?.saveFile) {
+    br.saveFile(filename, 'text/calendar', bytesToBase64(bytes), 'share');
+    return;
+  }
+  download(new Blob([bytes], { type: 'text/calendar;charset=utf-8' }), filename);
 }
 
 export async function openDocWalletModal(onOpenDoc?: (id: string) => void, onChanged?: () => void) {

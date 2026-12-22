@@ -4,6 +4,7 @@ import { t71, type K71 } from '../i18n71';
 import { t7 } from '../i18n7';
 import { listRecent } from '../store';
 import { bridge, setSecureScreen } from '../android';
+import { getAndroidBridge } from '../android';
 import { download } from '../share';
 import { FAMILY_ROLES, addFamilyMember, isFamilyUnlocked, listFamily, loadFamilyItems, lockFamilyMember, recoverFamilyMember, removeFamilyMember, saveFamilyItems, unlockFamilyMember, showRecoveryKeyModal, loadEmergency, saveEmergency, visibleEmergencyDocs, loadVault, openVaultModal, getVaultAutoLockMinutes, isVaultSessionUnlocked, type FamilyMember, type FamilyRole } from '../core/vault';
 import { isFormsProfileEncrypted, loadFormsProfile } from '../core/forms';
@@ -125,7 +126,7 @@ export function openCompanionModal(onImport: (f: File) => Promise<unknown>) {
     const err = h('p', { class: 'error', 'data-testid': 'companion-error' }, note);
     wrap.replaceChildren(h('div', { class: 'v6-alert info' }, '🔒 ' + t71('cpIntro')), h('ol', { class: 'v6-ul' }, h('li', {}, t71('cpStep1')), h('li', {}, t71('cpStep2'))), h('div', { class: 'v6-form-grid' }, field(t71('cpAddress'), addr), field(t71('cpCode'), code)), err,
       h('div', { class: 'row wrap' }, btn('🔗 ' + t71('cpConnect'), 'companion-connect', async () => { try { err.textContent = t71('working'); session = await pairWithPhone(addr.value, code.value); await files(); } catch (e) { err.textContent = msg(e); } }, 'primary'),
-        btn('↗ ' + t71('cpOpenPage'), 'companion-open-page', () => { const b = parseWifiAddress(addr.value); if (b) window.open(b, '_blank', 'noopener'); else err.textContent = t71('wf_address'); })), muted(t71('cpFallback')));
+        btn('↗ ' + t71('cpOpenPage'), 'companion-open-page', () => { const b = parseWifiAddress(addr.value); if (b) { const br = getAndroidBridge(); if (br?.openUrl) br.openUrl(b); else window.open(b, '_blank', 'noopener'); } else err.textContent = t71('wf_address'); })), muted(t71('cpFallback')));
   };
   const files = async () => {
     const s = session!;

@@ -531,3 +531,13 @@ html.android .pdf-page .textLayer, html.android .pdf-page .textLayer :is(span, b
 .k71-letter{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px;max-height:300px;overflow:auto;padding:12px;border-radius:10px;background:#fff;color:#111}
 .k71-pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px}
 .k71-qr{width:180px;height:180px;align-self:center;background:#fff;padding:6px;border-radius:8px}
+
+/* Clean document-only printing for Word, Excel & modals (never print app chrome/toolbars) */
+@media print {
+  html, body, #app, .editor { height: auto !important; overflow: visible !important; background: #fff !important; color: #000 !important; }
+  .topbar, .toolbar, .viewbar, .searchbar, .find-bar, .bottombar, .status, .fx-bar, .fx-chips, .sheet-tabs, .thumbs, .banner, .einvoice-banner, .sel-bar, .annot-bar, .toast, .k71-strip, .tts-bar, .ai-panel { display: none !important; }
+  .doc-scroll, .grid-scroll, .ppt-main { overflow: visible !important; height: auto !important; padding: 0 !important; background: #fff !important; }
+  .doc-page { box-shadow: none !important; border-radius: 0 !important; max-width: none !important; margin: 0 !important; padding: 0 !important; min-height: auto !important; }
+  table.grid th { position: static !important; }
+  table.grid td.sel { outline: none !important; background: transparent !important; }
+}

@@ -1,6 +1,6 @@
 import { h, modal, toast, fmtSize } from './ui';
 import { t } from './i18n';
-import { bridge, bytesToBase64 } from './android';
+import { bridge, bytesToBase64, getAndroidBridge } from './android';
 
 export const MIME: Record<string, string> = {
   pdf: 'application/pdf',
@@ -11,6 +11,7 @@ export const MIME: Record<string, string> = {
   zip: 'application/zip',
   png: 'image/png',
   jpg: 'image/jpeg',
+  ics: 'text/calendar',
 };
 
 export function safeName(name: string, ext: string) {
@@ -19,11 +20,41 @@ export function safeName(name: string, ext: string) {
 }
 
 export function download(blob: Blob, filename: string) {
+  const br = getAndroidBridge();
+  if (br?.saveFile) {
+    const ext = filename.split('.').pop()?.toLowerCase() ?? '';
+    const mime = blob.type || MIME[ext] || 'application/octet-stream';
+    void blob.arrayBuffer().then(buf => {
+      br.saveFile(filename, mime, bytesToBase64(new Uint8Array(buf)), 'downloads');
+    });
+    return;
+  }
   const url = URL.createObjectURL(blob);
   const a = h('a', { href: url, download: filename, style: { display: 'none' } });
   document.body.appendChild(a);
   a.click();
   setTimeout(() => { URL.revokeObjectURL(url); a.remove(); }, 60_000);
+}
+
+const isIOSDevice = () => typeof navigator !== 'undefined' && (/iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1));
+
+/** Prints real PDF bytes via native Android PrintManager (action='print') or a hidden PDF iframe on Web. */
+export async function printPdfBytes(bytes: Uint8Array, name: string): Promise<void> {
+  const br = getAndroidBridge();
+  if (br?.saveFile) {
+    br.saveFile(safeName(name, 'pdf'), 'application/pdf', bytesToBase64(bytes), 'print');
+    return;
+  }
+  if (isIOSDevice()) {
+    toast(t('printIosHint'), 5000);
+    await exportFile(name, 'pdf', async () => bytes);
+    return;
+  }
+  const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: 'application/pdf' }));
+  const fr = h('iframe', { 'data-testid': 'print-frame', style: { position: 'fixed', right: '0', bottom: '0', width: '1px', height: '1px', border: '0', opacity: '0' }, src: url }) as HTMLIFrameElement;
+  fr.onload = () => { try { fr.contentWindow!.focus(); fr.contentWindow!.print(); } catch { window.open(url, '_blank'); } };
+  document.body.appendChild(fr);
+  setTimeout(() => { fr.remove(); URL.revokeObjectURL(url); }, 120_000);
 }
 
 export const canShareFiles = () => {

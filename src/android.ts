@@ -12,6 +12,8 @@ export interface AndroidBridge {
   /** JSON array of document ids deleted from the native home screen */
   pendingDeletes(): string;
   close(): void;
+  /** Open an external URL in the system browser */
+  openUrl?(url: string): void;
   /** v4.3+: copy / share plain text natively */
   copyText?(text: string): void;
   shareText?(text: string): void;
@@ -39,6 +41,11 @@ export interface AndroidBridge {
 export const bridge: AndroidBridge | undefined = typeof window !== 'undefined' ? (window as any).DocsAndroid : undefined;
 export const isAndroid = !!bridge;
 
+/** Dynamic lookup so tests or late-injected bridges are also picked up. */
+export function getAndroidBridge(): AndroidBridge | undefined {
+  return bridge ?? (typeof window !== 'undefined' ? (window as any).DocsAndroid : undefined);
+}
+
 let secureScreenRefs = 0;
 
 /** Reference-counted wrapper around Android FLAG_SECURE so nested Vault/Wallet modals never clear early. */
@@ -58,12 +65,38 @@ export function setSecureScreen(enabled: boolean): void {
 
 /** Triggers native Android PrintManager when inside the Android app, or window.print() on Web. */
 export function printDocument(jobName = 'DocsStudio'): void {
-  if (bridge?.printCurrentPage) {
-    try { bridge.printCurrentPage(jobName); return; } catch { /* fallback below */ }
+  const br = getAndroidBridge();
+  if (br?.printCurrentPage) {
+    try { br.printCurrentPage(jobName); return; } catch { /* fallback below */ }
   }
   if (typeof window !== 'undefined' && typeof window.print === 'function') {
     window.print();
   }
+}
+
+/** Copies plain text reliably on Android WebView (via native bridge) and Web browsers. */
+export async function copyTextToClipboard(text: string): Promise<boolean> {
+  const br = getAndroidBridge();
+  if (br?.copyText) {
+    try { br.copyText(text); return true; } catch { /* fall through */ }
+  }
+  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+    try { await navigator.clipboard.writeText(text); return true; } catch { /* fall through */ }
+  }
+  if (typeof document !== 'undefined') {
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.cssText = 'position:fixed;top:-9999px;left:-9999px;opacity:0';
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand('copy');
+      ta.remove();
+      if (ok) return true;
+    } catch { /* ignore */ }
+  }
+  return false;
 }
 
 export function bytesToBase64(bytes: Uint8Array): string {

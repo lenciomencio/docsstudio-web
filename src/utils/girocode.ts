@@ -1,6 +1,7 @@
 // GiroCode (EPC069-12 SEPA QR Code) Generator & Scanner (100% offline).
 import QRCode from 'qrcode';
 import jsQR from 'jsqr';
+import { copyTextToClipboard } from '../android';
 import { h, modal, pickFile, readAsDataURL, toast } from '../ui';
 import { download } from '../share';
 
@@ -152,7 +153,7 @@ export function openGiroCodeModal(
         return;
       }
       const copyVal = async (v: string, l: string) => {
-        try { await navigator.clipboard.writeText(v); toast('Kopirano: ' + l, 1800); } catch { toast(l + ': ' + v, 2500); }
+        if (await copyTextToClipboard(v)) toast('Kopirano: ' + l, 1800); else toast(l + ': ' + v, 2500);
       };
       scanOut.replaceChildren(
         h('div', { class: 'einvoice-grid' },
