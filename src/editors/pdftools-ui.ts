@@ -82,7 +82,7 @@ export async function unlockPdf(b: Uint8Array, name = ''): Promise<Uint8Array | 
 // ---------- shared helpers ----------
 async function tempDoc(bytes: Uint8Array) { const t = pdfjs.getDocument(docOpts(bytes)); return { doc: await t.promise, destroy: () => t.destroy() }; }
 /** Text items of a page in display coordinates (top-left origin, points), horizontal text only. */
-async function pageItems(doc: pdfjs.PDFDocumentProxy, pageNo: number, rotation = 0): Promise<{ items: TItem[]; dw: number; dh: number }> {
+export async function pageItems(doc: pdfjs.PDFDocumentProxy, pageNo: number, rotation = 0): Promise<{ items: TItem[]; dw: number; dh: number }> {
   const page = await doc.getPage(pageNo);
   const vp = page.getViewport({ scale: 1, rotation: (page.rotate + rotation) % 360 });
   const tc = await page.getTextContent();
@@ -96,7 +96,7 @@ async function pageItems(doc: pdfjs.PDFDocumentProxy, pageNo: number, rotation =
   }
   return { items, dw: vp.width, dh: vp.height };
 }
-const canvasBytes = (c: HTMLCanvasElement, type: 'image/jpeg' | 'image/png', q = 0.9) => new Promise<Uint8Array>((res, rej) => c.toBlob(b => b ? b.arrayBuffer().then(a => res(new Uint8Array(a))) : rej(new Error('canvas')), type, q));
+export const canvasBytes = (c: HTMLCanvasElement, type: 'image/jpeg' | 'image/png', q = 0.9) => new Promise<Uint8Array>((res, rej) => c.toBlob(b => b ? b.arrayBuffer().then(a => res(new Uint8Array(a))) : rej(new Error('canvas')), type, q));
 async function zip(files: { name: string; data: Uint8Array }[]): Promise<Blob> {
   const JSZip = (await import('jszip')).default;
   const z = new JSZip();

@@ -7,7 +7,7 @@ test.describe('Phase 4 E2E: Home tools, GiroCode, Trash, Deadlines, 21-lang Read
     await expect(page.getByTestId('home-girocode')).toBeVisible();
     await expect(page.getByTestId('home-trash')).toBeVisible();
     await expect(page.getByTestId('home-backup')).toBeVisible();
-    await expect(page.locator('.foot')).toContainText('4.1');
+    await expect(page.locator('.foot')).toContainText('4.2');
 
     await page.getByTestId('home-girocode').click();
     await page.getByTestId('giro-name').fill('Naturstrom AG');

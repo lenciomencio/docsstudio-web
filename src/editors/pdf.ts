@@ -74,7 +74,11 @@ export interface PdfCtx {
   pageDims: (i: number) => Promise<{ dw: number; dh: number }>;
   renderToCanvas: (doc: pdfjs.PDFDocumentProxy, pageNo: number, scale: number, rotation?: number) => Promise<HTMLCanvasElement>;
   openCopyText: () => void; goToPage: (i: number) => void; pendingRedactions: () => number;
+  loadDocs: () => Promise<void>; ensureSrcBytes: () => Promise<void>;
+  /** Exact document state (page bytes shared, not copied) for one-tap undo of a larger change. */
+  snapshot: () => Snap; commitSnapshot: (before: Snap) => void; restoreSnapshot: (sn: Snap, undoable: boolean) => Promise<void>;
 }
+export interface Snap { srcs: Uint8Array[]; pages: PRef[]; annots: string; flatten?: boolean }
 
 export function mount(root: HTMLElement, state: State, api: EditorApi) {
   state.srcs = state.srcs.map(b => (b instanceof Uint8Array ? b : new Uint8Array(b as ArrayBuffer)));
@@ -91,10 +95,11 @@ export function mount(root: HTMLElement, state: State, api: EditorApi) {
   const save = debounce(() => api.persist(state), 400);
 
   // ---------- undo / redo (whole-document snapshots; page bytes are shared, not copied) ----------
-  interface Snap { srcs: Uint8Array[]; pages: PRef[]; annots: string; flatten?: boolean }
   const undoStack: Snap[] = [], redoStack: Snap[] = [];
   const cur = (): Snap => ({ srcs: [...state.srcs], pages: state.pages.map(p => ({ ...p })), annots: JSON.stringify(state.annots), flatten: state.flatten });
-  const snap = () => { undoStack.push(cur()); if (undoStack.length > 60) undoStack.shift(); redoStack.length = 0; };
+  const pushUndo = (sn: Snap) => { undoStack.push(sn); if (undoStack.length > 60) undoStack.shift(); redoStack.length = 0; };
+  const snap = () => pushUndo(cur());
+  const cloneSnap = (sn: Snap): Snap => ({ ...sn, srcs: [...sn.srcs], pages: sn.pages.map(p => ({ ...p })) });
   async function restore(sn: Snap) {
     const srcChanged = sn.srcs.length !== state.srcs.length || sn.srcs.some((b, i) => b !== state.srcs[i]);
     const pagesChanged = JSON.stringify(sn.pages) !== JSON.stringify(state.pages);
@@ -228,6 +233,13 @@ export function mount(root: HTMLElement, state: State, api: EditorApi) {
       mime: 'application/pdf',
       bytes: await bakeAll(),
     }),
+    exec: {
+      pageCount: () => state.pages.length,
+      currentPage: () => currentPage() + 1,
+      pageForAi: async () => { await docsReady(); return (await import('./pdfExec')).pageForAi(ctx); },
+      run: async (actions, onPage) => { await docsReady(); deselect(); return (await import('./pdfExec')).runPdfActions(ctx, actions, onPage); },
+      print: () => doPrint(),
+    },
   });
   const printBtn = h('button', { class: 'icon-btn', title: tr('print'), 'aria-label': tr('print'), 'data-testid': 'pdf-print-btn', onclick: () => void doPrint() }, '🖨️');
   root.append(topbar(api, [...aiCtrl.buttons, formBtn, pagesBtn, toolsBtn, printBtn, exportBtn]), viewbar, searchBar, banner, scroll, bottom);
@@ -1562,6 +1574,8 @@ export function mount(root: HTMLElement, state: State, api: EditorApi) {
     reload: async () => { await loadDocs(); await refreshFields(); await layout(); updateRedactBanner(); },
     relayout: () => layout(), bakeAll, replaceDoc, addSrc, gcSrcs, pageDims, renderToCanvas,
     openCopyText: () => openCopyText(), goToPage, pendingRedactions,
+    loadDocs, ensureSrcBytes, snapshot: cur, commitSnapshot: sn => pushUndo(cloneSnap(sn)),
+    restoreSnapshot: async (sn, undoable) => { if (undoable) snap(); await restore(cloneSnap(sn)); },
   };
   async function openTools() { deselect(); const { openToolsPanel } = await import('./pdftools-ui'); openToolsPanel(ctx); }
   async function doPrint() { deselect(); const { printPdf } = await import('./pdftools-ui'); await printPdf(ctx); }

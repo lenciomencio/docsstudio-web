@@ -111,10 +111,17 @@ export function cropToUnrotated(m: CropMargins, R: number): CropMargins {
     default: return m;
   }
 }
-export async function cropPages(bytes: Uint8Array, m: CropMargins, pages?: number[]): Promise<Uint8Array> {
+export const cropPages = (bytes: Uint8Array, m: CropMargins, pages?: number[]) => cropEach(bytes, i => pages && !pages.includes(i) ? null : m);
+/** Crops each listed page (zero-based) to its own box, given in fractions of the page as displayed. */
+export const cropPageBoxes = (bytes: Uint8Array, boxes: Map<number, { x: number; y: number; w: number; h: number }>) => cropEach(bytes, i => {
+  const b = boxes.get(i);
+  return b ? { left: b.x, top: b.y, right: 1 - b.x - b.w, bottom: 1 - b.y - b.h } : null;
+});
+async function cropEach(bytes: Uint8Array, marginsOf: (i: number) => CropMargins | null): Promise<Uint8Array> {
   const doc = await load(bytes);
   doc.getPages().forEach((page, i) => {
-    if (pages && !pages.includes(i)) return;
+    const m = marginsOf(i);
+    if (!m) return;
     const u = cropToUnrotated(m, rotOf(page));
     const b = page.getCropBox();
     const x = b.x + b.width * u.left, y = b.y + b.height * u.bottom;

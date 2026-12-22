@@ -6,6 +6,13 @@ import {
   loadAiSettings, saveAiSettings, clearAiKey,
   callAi, aiReady, getAiPrivacy, normalizeLocalUrl, DEFAULT_LOCAL_URL, shareTextToGrokBot, shareFileToGrokBot, OFFICIAL_LETTER_PROMPT, buildLetterDeadlinePrompt,
 } from './ai';
+import type { AiExtra } from './ai';
+import { modelSeesImages } from './ai';
+import {
+  parseAiActionReply, normalizeActions, parseLocalCommand, looksLikeEdit, execSystemPrompt, describeLayout, pageList, MAX_RASTER_PAGES, ExecError,
+  type PdfAction, type ExecResult, type Raster, type StepResult,
+} from './pdfActions';
+import { bytesToBase64 } from '../android';
 import { extractDeadlines, exportIcsEvent } from '../utils/deadlines';
 import { redactForAi } from '../utils/piiCheck';
 import { t71, type K71 } from '../i18n71';
@@ -45,9 +52,12 @@ export const AI_LANGUAGES: readonly AiLanguageOption[] = [
 ];
 
 let aiSendApprovedSession = false;
+/** Session choice for page pictures; null = never asked, so an earlier approval for text only does not cover a picture. */
+let aiImageSession: boolean | null = null;
 
 export function resetAiSendConfirmationSession() {
   aiSendApprovedSession = false;
+  aiImageSession = null;
 }
 
 let aiMaskPiiSession = true;
@@ -57,14 +67,15 @@ export function confirmAiExternalSendWithRedaction(
   providerName: string,
   docTitle: string,
   docText = '',
-): Promise<{ approved: boolean; text: string; redacted: boolean }> {
+  offerImage = false,
+): Promise<{ approved: boolean; text: string; redacted: boolean; image?: boolean }> {
   const red = redactForAi(docText);
   const profile = getAiPrivacy();
   if (profile === 'local_only') { toast(t71('aiLocalOnlyBlocked'), 4500); return Promise.resolve({ approved: false, text: '', redacted: false }); }
   if (profile === 'pii_masked' && docText) return Promise.resolve({ approved: true, text: red.redacted, redacted: red.count > 0 });
-  if (aiSendApprovedSession) {
+  if (aiSendApprovedSession && (!offerImage || aiImageSession !== null)) {
     const useMask = aiMaskPiiSession && red.count > 0;
-    return Promise.resolve({ approved: true, text: useMask ? red.redacted : docText, redacted: useMask });
+    return Promise.resolve({ approved: true, text: useMask ? red.redacted : docText, redacted: useMask, image: offerImage && !!aiImageSession });
   }
   return new Promise(resolve => {
     let settled = false;
@@ -74,6 +85,8 @@ export function confirmAiExternalSendWithRedaction(
       'data-testid': 'ai-mask-pii-toggle',
     }) as HTMLInputElement;
 
+    // a picture cannot be masked, so it starts unticked when personal data was found in the text
+    const imageCheck = h('input', { type: 'checkbox', checked: red.count === 0 && profile !== 'pii_masked', 'data-testid': 'ai-send-image-toggle' }) as HTMLInputElement;
     const previewEl = h('pre', {
       'data-testid': 'ai-mask-preview',
       style: {
@@ -98,7 +111,7 @@ export function confirmAiExternalSendWithRedaction(
       settled = true;
       const useMask = maskCheck.checked && red.count > 0;
       m.close();
-      resolve({ approved, text: useMask ? red.redacted : docText, redacted: useMask });
+      resolve({ approved, text: useMask ? red.redacted : docText, redacted: useMask, image: offerImage && imageCheck.checked });
     };
 
     const piiSummary = red.count > 0
@@ -107,7 +120,8 @@ export function confirmAiExternalSendWithRedaction(
 
     const m = modal(t7('aiSendTitle'), h('div', { class: 'stack', 'data-testid': 'ai-confirm-modal' },
       h('p', { style: { margin: '0' } }, `${docTitle} → ${providerName}`),
-      h('p', { class: 'ai-privacy' }, t7('aiSendPrivacy')),
+      h('p', { class: 'ai-privacy' }, offerImage ? '🔒 ' + t71('exPrivacy') : t7('aiSendPrivacy')),
+      offerImage ? h('label', { class: 'row', style: { gap: '8px', alignItems: 'center', fontSize: '13px' } }, imageCheck, t71('exImg')) : null,
       docText ? h('div', { class: 'stack', style: { gap: '6px' } },
         piiSummary ? h('div', { class: 'v6-alert warn', 'data-testid': 'ai-pii-summary' }, piiSummary) : null,
         h('label', { class: 'row', style: { gap: '8px', alignItems: 'center', fontSize: '13px' } }, maskCheck, t7('aiMaskToggle')),
@@ -116,7 +130,7 @@ export function confirmAiExternalSendWithRedaction(
       ) : null,
       h('div', { class: 'row wrap end' },
         h('button', { class: 'btn', 'data-testid': 'ai-confirm-cancel', onclick: () => done(false) }, t7('cancel')),
-        h('button', { class: 'btn', 'data-testid': 'ai-confirm-session', onclick: () => { aiSendApprovedSession = true; aiMaskPiiSession = maskCheck.checked; done(true); } }, t7('aiSendSession')),
+        h('button', { class: 'btn', 'data-testid': 'ai-confirm-session', onclick: () => { aiSendApprovedSession = true; aiMaskPiiSession = maskCheck.checked; if (offerImage) aiImageSession = imageCheck.checked; done(true); } }, t7('aiSendSession')),
         h('button', { class: 'btn primary', 'data-testid': 'ai-confirm-once', onclick: () => done(true) }, t7('aiSendOnce')),
       ),
     ));
@@ -153,7 +167,33 @@ export interface AiDocContext {
   getDocumentFile?: () => Promise<{ filename: string; mime: string; bytes: Uint8Array }>;
   /** Optional: inserts AI reply into the open document (e.g. Word). */
   insertText?: (text: string) => void;
+  /** Optional: lets the assistant change the open document (PDF executive mode). */
+  exec?: AiExec;
 }
+export interface AiExec {
+  pageCount: () => number;
+  /** 1-based */
+  currentPage: () => number;
+  pageForAi: () => Promise<{ jpg: Uint8Array; raster: Raster }>;
+  run: (actions: PdfAction[], onPage: (n: number, of: number) => void) => Promise<{ result: ExecResult; undo?: () => Promise<void> }>;
+  print: () => Promise<void>;
+}
+const EXEC_KEY = 'ds_ai_exec_v1';
+function describeStep(s: StepResult): string {
+  const p = pageList(s.pages);
+  switch (s.action) {
+    case 'crop_page': return t71(s.none ? 'exCropNone' : 'exCrop', { p });
+    case 'remove_stain': return s.none ? t71('exStainNone', { p }) : s.color ? t71('exStain', { p, c: t71(`exc_${s.color}`) }) : t71('exStainArea', { p });
+    case 'enhance_for_print': return t71('exEnhance', { p });
+    case 'grayscale': return t71('exGray', { p });
+    case 'rotate_page': return t71('exRotate', { p, n: s.degrees ?? 90 });
+    case 'delete_pages': return t71('exDelete', { p });
+    case 'extract_pages': return t71('exExtract', { p });
+    case 'add_text': return t71('exText', { p });
+    case 'print_pdf': return t71('exPrint');
+  }
+}
+interface PanelMessage extends AiMessage { exec?: { lines: string[]; undo?: () => Promise<void>; undone?: boolean } }
 
 /** Variant A: 1-tap "Pošalji Grok Botu" action (choice between text or full file when file is available). */
 export async function triggerSendToGrokBot(ctx: AiDocContext) {
@@ -195,7 +235,7 @@ export function attachAiControls(root: HTMLElement, ctx: AiDocContext): { button
   let open = false;
   let showSettings = false;
   let busy = false;
-  const messages: AiMessage[] = [];
+  const messages: PanelMessage[] = [];
 
   const panel = h('aside', { class: 'ai-panel', 'data-testid': 'ai-panel', style: { display: 'none' } });
   const settingsBox = h('div', { class: 'ai-settings stack', style: { display: 'none' } });
@@ -302,6 +342,8 @@ export function attachAiControls(root: HTMLElement, ctx: AiDocContext): { button
         if (m.role === 'assistant') textBox.appendChild(renderMarkdown(m.content));
         else textBox.textContent = m.content;
 
+        if (m.exec) return h('div', { class: 'ai-msg ai-msg-assistant' }, m.content ? textBox : null, execCard(m));
+
         const detectedDates = m.role === 'assistant' ? extractDeadlines(m.content).slice(0, 3) : [];
         const bubble = h('div', { class: 'ai-msg ai-msg-' + m.role },
           textBox,
@@ -333,9 +375,75 @@ export function attachAiControls(root: HTMLElement, ctx: AiDocContext): { button
     chatBox.scrollTop = chatBox.scrollHeight;
   }
 
+  // ---------- executive mode ----------
+  const execSaved = () => { try { return localStorage.getItem(EXEC_KEY) !== '0'; } catch { return true; } };
+  const execCheck = h('input', { type: 'checkbox', checked: execSaved(), 'data-testid': 'ai-exec-toggle' }) as HTMLInputElement;
+  const syncExec = () => { input.placeholder = t71(ctx.exec && execCheck.checked ? 'exAsk' : 'apAsk'); };
+  execCheck.onchange = () => { try { localStorage.setItem(EXEC_KEY, execCheck.checked ? '1' : '0'); } catch { /* private mode */ } syncExec(); };
+  syncExec();
+
+  function execCard(m: PanelMessage): HTMLElement {
+    const e = m.exec!;
+    return h('div', { class: 'ai-exec-card', 'data-testid': 'ai-exec-card' },
+      h('strong', {}, '⚡ ' + t71(e.undo || e.undone ? 'exDone' : 'exMode')),
+      h('ul', {}, e.lines.map(l => h('li', {}, l))),
+      e.undone ? h('p', { class: 'muted', 'data-testid': 'ai-exec-undone' }, '↩️ ' + t71('exUndone')) : null,
+      e.undo ? h('div', { class: 'row wrap' },
+        h('button', { class: 'btn', 'data-testid': 'ai-exec-undo', disabled: busy, onclick: () => void undoExec(m) }, '↩️ ' + t71('exUndo')),
+        h('button', { class: 'btn', 'data-testid': 'ai-exec-view', onclick: () => toggle(false) }, '👁 ' + t71('exView'))) : null,
+    );
+  }
+  async function undoExec(m: PanelMessage) {
+    const undo = m.exec?.undo;
+    if (!undo || busy) return;
+    setBusy(true); statusLine.textContent = '⏳ ' + t71('working');
+    try {
+      await undo();
+      // later AI changes were made on top of this one, so they are gone as well
+      for (const x of messages.slice(messages.indexOf(m))) if (x.exec?.undo) { x.exec.undo = undefined; x.exec.undone = true; }
+      toast(t71('exUndone'));
+    } catch (e) { toast((e as Error).message, 4000); }
+    finally { statusLine.textContent = ''; setBusy(false); renderMessages(); }
+  }
+  function setBusy(on: boolean) { busy = on; sendBtn.disabled = on; }
+  /** Runs validated actions and adds the result card. The caller holds the busy flag. */
+  async function runActions(actions: PdfAction[], reply: string, rejected = 0) {
+    statusLine.textContent = '⚡ ' + t71('working');
+    try {
+      const { result, undo } = await ctx.exec!.run(actions, (n, of) => { statusLine.textContent = '⚡ ' + t71('working') + ' ' + n + '/' + of; });
+      const lines = result.steps.map(describeStep);
+      if (rejected) lines.push(t71('exSkipped', { n: rejected }));
+      if (!result.changed && !result.print) lines.push(t71('exNothing'));
+      if (result.print) lines.push('🖨️ ' + t71('exPrint'));
+      messages.push({ role: 'assistant', content: reply, exec: { lines, undo } });
+      renderMessages();
+      if (result.print) await ctx.exec!.print();
+    } catch (e) {
+      console.error(e);
+      const msg = e instanceof ExecError ? t71(e.code === 'tooMany' ? 'exTooMany' : 'exNeedPage', { n: MAX_RASTER_PAGES }) : t71('exFail', { msg: (e as Error).message });
+      messages.push({ role: 'assistant', content: '⚠️ ' + msg });
+    }
+  }
+
   async function askPrompt(rawPrompt: string, forceAi = false) {
     const prompt = rawPrompt.trim();
     if (!prompt || busy) return;
+    const exec = !forceAi && execCheck.checked ? ctx.exec : undefined;
+    if (exec) {
+      // common commands need no AI: nothing leaves the device and no key is required
+      const local = parseLocalCommand(prompt, { total: exec.pageCount(), current: exec.currentPage() });
+      if (local) {
+        setBusy(true); input.value = '';
+        messages.push({ role: 'user', content: prompt }); renderMessages();
+        try { await runActions(local, ''); } finally { statusLine.textContent = ''; setBusy(false); renderMessages(); }
+        return;
+      }
+      if (offlineCheck.checked && looksLikeEdit(prompt)) {
+        input.value = '';
+        messages.push({ role: 'user', content: prompt }, { role: 'assistant', content: t71('exHint') }); renderMessages();
+        return;
+      }
+    }
     if (offlineCheck.checked && !forceAi) { input.value = ''; await runOffline(prompt); return; }
     const s = loadAiSettings();
     const key = s.apiKeys[s.provider] || '';
@@ -345,25 +453,42 @@ export function attachAiControls(root: HTMLElement, ctx: AiDocContext): { button
       return;
     }
     const rawDocText = await ctx.getDocumentText();
-    const confirmRes = s.provider === 'local' ? { approved: true, text: rawDocText } : await confirmAiExternalSendWithRedaction(AI_PROVIDERS[s.provider].name, ctx.title(), rawDocText);
+    const confirmRes = s.provider === 'local' ? { approved: true, text: rawDocText, image: modelSeesImages(s.provider, s.model) } : await confirmAiExternalSendWithRedaction(AI_PROVIDERS[s.provider].name, ctx.title(), rawDocText, !!exec && modelSeesImages(s.provider, s.model));
     if (!confirmRes.approved) return;
+    if (busy) return;
 
-    busy = true;
-    sendBtn.disabled = true;
+    setBusy(true);
     input.value = '';
     messages.push({ role: 'user', content: prompt });
     renderMessages();
     statusLine.textContent = '⏳ ' + AI_PROVIDERS[s.provider].badge + '…';
     try {
-      const reply = await callAi(s.provider, key, s.model, messages.slice(-8), confirmRes.text);
-      messages.push({ role: 'assistant', content: reply });
+      if (exec) {
+        const scope = { total: exec.pageCount(), current: exec.currentPage() };
+        const shot = await exec.pageForAi();
+        // result cards may have no text of their own; services reject empty messages
+        const history = messages.slice(-8).map(m => ({ role: m.role, content: m.content || m.exec?.lines.join('\n') || '…' }));
+        const ask = (x: AiExtra) => callAi(s.provider, key, s.model, history, confirmRes.text, x);
+        const extra: AiExtra = { json: true, system: execSystemPrompt(scope, describeLayout(shot.raster), !!confirmRes.image), ...(confirmRes.image ? { imageJpg: bytesToBase64(shot.jpg) } : {}) };
+        const answer = parseAiActionReply(await ask(extra).catch(e => {
+          // a model that turns out not to accept pictures still gets the measured layout
+          if (extra.imageJpg && /image|vision|multimodal|modalit/i.test((e as Error).message)) return ask({ ...extra, imageJpg: undefined });
+          throw e;
+        }));
+        const { actions, rejected } = normalizeActions(answer.actions, scope);
+        if (actions.length) await runActions(actions, answer.reply, rejected);
+        else if (rejected || answer.broken) messages.push({ role: 'assistant', content: '⚠️ ' + t71('exBad') });
+        else messages.push({ role: 'assistant', content: answer.reply });
+      } else {
+        const reply = await callAi(s.provider, key, s.model, messages.slice(-8).map(m => ({ role: m.role, content: m.content || m.exec?.lines.join('\n') || '…' })), confirmRes.text);
+        messages.push({ role: 'assistant', content: reply });
+      }
       statusLine.textContent = '';
     } catch (e) {
       messages.push({ role: 'assistant', content: '⚠️ ' + (e as Error).message });
       statusLine.textContent = '';
     } finally {
-      busy = false;
-      sendBtn.disabled = false;
+      setBusy(false);
       renderMessages();
     }
   }
@@ -398,6 +523,7 @@ export function attachAiControls(root: HTMLElement, ctx: AiDocContext): { button
   });
 
   const quickBar = h('div', { class: 'ai-quick' },
+    ctx.exec ? h('label', { class: 'ai-chip ai-exec-chip', title: t71('exModeHint') }, execCheck, ' ⚡ ' + t71('exMode')) : null,
     h('button', { class: 'ai-chip', 'data-testid': 'ai-offline-analyze', onclick: () => void runOffline() }, '📴 ' + t71('laButton')),
     h('label', { class: 'ai-chip', title: t71('laMode') }, offlineCheck, ' ' + t71('laMode')),
     h('button', { class: 'ai-chip', 'data-testid': 'ai-summarize', onclick: () => askPrompt('Sažmi ovaj dokument jasno i pregledno u nekoliko pasusa.', true) }, '📝 ' + t71('apSum')),

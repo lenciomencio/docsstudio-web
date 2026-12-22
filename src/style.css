@@ -455,6 +455,11 @@ html.android .pdf-page .textLayer, html.android .pdf-page .textLayer :is(span, b
 .ai-md code { font-family: ui-monospace, monospace; font-size: 12.5px; background: var(--accent-soft); padding: 0 4px; border-radius: 4px; }
 .ai-md hr { border: 0; border-top: 1px solid var(--line); margin: 6px 0; }
 .ai-msg-assistant .ai-msg-text { white-space: normal; }
+.ai-exec-chip { border-color: var(--accent); }
+.ai-exec-card { white-space: normal; display: flex; flex-direction: column; gap: 8px; }
+.ai-exec-card ul { margin: 0; padding-inline-start: 18px; }
+.ai-exec-card p { margin: 0; }
+.ai-exec-card .btn { min-height: 40px; }
 
 /* ---------- Phase 4 UI Components ---------- */
 .global-search { width: 100%; margin: 10px 0 6px; }

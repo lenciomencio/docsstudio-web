@@ -136,6 +136,16 @@ export function extractSafeContext(text: string, maxChars = 18_000): { text: str
   };
 }
 
+/** Optional parts of a request: more instructions, a page picture (base64 JPEG) and a JSON answer. */
+export interface AiExtra { system?: string; imageJpg?: string; json?: boolean }
+/** Whether the chosen model can look at pictures. Unknown models get the measured page layout as text instead. */
+export function modelSeesImages(provider: AiProviderId, model: string): boolean {
+  const m = (model || AI_PROVIDERS[provider].defaultModel).toLowerCase();
+  if (provider === 'gemini') return m.startsWith('gemini');
+  if (provider === 'xai') return /vision|grok-(?:[4-9]|\d{2})/.test(m);
+  return /vision|llava|llama-?4|-vl\b|vl:|scout|maverick|gemma-?3|minicpm-v|moondream/.test(m);
+}
+
 export interface BuiltRequest {
   url: string;
   init: RequestInit;
@@ -150,21 +160,24 @@ export function buildAiRequest(
   messages: AiMessage[],
   docContext?: string,
   localUrl?: string,
+  extra: AiExtra = {},
 ): BuiltRequest {
   const cleanModel = (model || AI_PROVIDERS[provider].defaultModel).trim();
+  const base0 = extra.system ? SYSTEM_PROMPT + '\n\n' + extra.system : SYSTEM_PROMPT;
   const sysText = docContext
-    ? SYSTEM_PROMPT + '\n\n--- TEKST OTVORENOG DOKUMENTA ---\n' + extractSafeContext(docContext).text
-    : SYSTEM_PROMPT;
+    ? base0 + '\n\n--- TEKST OTVORENOG DOKUMENTA ---\n' + extractSafeContext(docContext).text
+    : base0;
+  const imageAt = extra.imageJpg ? messages.length - 1 : -1;
 
   if (provider === 'gemini') {
     const url = 'https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(cleanModel) + ':generateContent?key=' + encodeURIComponent(apiKey);
     const body = {
       system_instruction: { parts: [{ text: sysText }] },
-      contents: messages.map(m => ({
+      contents: messages.map((m, i) => ({
         role: m.role === 'assistant' ? 'model' : 'user',
-        parts: [{ text: m.content }],
+        parts: [{ text: m.content }, ...(i === imageAt ? [{ inline_data: { mime_type: 'image/jpeg', data: extra.imageJpg } }] : [])],
       })),
-      generationConfig: { temperature: 0.3 },
+      generationConfig: { temperature: extra.json ? 0.1 : 0.3, ...(extra.json && cleanModel.startsWith('gemini') ? { responseMimeType: 'application/json' } : {}) },
     };
     return {
       url,
@@ -187,7 +200,10 @@ export function buildAiRequest(
     temperature: 0.3,
     messages: [
       { role: 'system', content: sysText },
-      ...messages.map(m => ({ role: m.role, content: m.content })),
+      ...messages.map((m, i) => ({
+        role: m.role,
+        content: i === imageAt ? [{ type: 'text', text: m.content }, { type: 'image_url', image_url: { url: 'data:image/jpeg;base64,' + extra.imageJpg } }] : m.content,
+      })),
     ],
   };
   return {
@@ -223,10 +239,11 @@ export async function callAi(
   model: string,
   messages: AiMessage[],
   docContext?: string,
+  extra: AiExtra = {},
 ): Promise<string> {
   if (provider !== 'local' && getAiPrivacy() === 'local_only') throw new Error(t71('aiLocalOnlyBlocked'));
   if (provider !== 'local' && !apiKey.trim()) throw new Error(t71('aiNeedKey'));
-  const req = buildAiRequest(provider, apiKey.trim(), model, messages, docContext, loadAiSettings().localUrl);
+  const req = buildAiRequest(provider, apiKey.trim(), model, messages, docContext, loadAiSettings().localUrl, extra);
   let res: Response;
   try { res = await fetch(req.url, req.init); }
   catch (e) { throw provider === 'local' ? new Error(t71('localNoAnswer')) : e; }
