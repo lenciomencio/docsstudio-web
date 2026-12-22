@@ -214,6 +214,7 @@ const CHECKLIST_RULES: { id: string; label: string; germanTerm: string; pattern:
   { id: 'idcard', label: 'Lična karta', germanTerm: 'Personalausweis', pattern: /personalausweis|ausweis|lična karta/i },
   { id: 'aufenthalt', label: 'Boravišna dozvola (Aufenthaltstitel)', germanTerm: 'Aufenthaltstitel', pattern: /aufenthaltstitel|aufenthaltserlaubnis|fiktionsbescheinigung/i },
   { id: 'lohn', label: 'Platne liste (Lohnabrechnungen)', germanTerm: 'Lohnabrechnungen', pattern: /lohnabrechnung|gehaltsabrechnung|entgeltabrechnung|verdienstbescheinigung|einkommensnachweis|platn[ae]\s+list/i },
+  { id: 'lstb', label: 'Godišnja poreska potvrda poslodavca (Lohnsteuerbescheinigung)', germanTerm: 'Lohnsteuerbescheinigung', pattern: /lohnsteuerbescheinigung/i },
   { id: 'kk', label: 'Potvrda zdravstvenog (Krankenkasse)', germanTerm: 'Krankenkassenbescheinigung', pattern: /krankenkassenbescheinigung|mitgliedsbescheinigung|versicherungsnachweis/i },
   { id: 'miete', label: 'Ugovor o stanu (Mietvertrag)', germanTerm: 'Mietvertrag', pattern: /mietvertrag|mietbescheinigung|wohnungsgeberbestätigung|nebenkosten/i },
   { id: 'melde', label: 'Prijava prebivališta (Meldebescheinigung)', germanTerm: 'Meldebescheinigung', pattern: /meldebescheinigung|anmeldebestätigung|erweiterte meldebescheinigung/i },

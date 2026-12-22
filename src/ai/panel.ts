@@ -3,10 +3,12 @@ import { renderMarkdown } from './md';
 import {
   AI_PROVIDERS, AiMessage, AiProviderId,
   loadAiSettings, saveAiSettings, clearAiKey,
-  callAi, shareTextToGrokBot, shareFileToGrokBot, OFFICIAL_LETTER_PROMPT, buildLetterDeadlinePrompt,
+  callAi, aiReady, getAiPrivacy, normalizeLocalUrl, DEFAULT_LOCAL_URL, shareTextToGrokBot, shareFileToGrokBot, OFFICIAL_LETTER_PROMPT, buildLetterDeadlinePrompt,
 } from './ai';
 import { extractDeadlines, exportIcsEvent } from '../utils/deadlines';
-import { redactPiiText } from '../utils/piiCheck';
+import { redactForAi } from '../utils/piiCheck';
+import { t71, type K71 } from '../i18n71';
+import { getLang } from '../i18n';
 import { t7 } from '../i18n7';
 
 export interface AiLanguageOption {
@@ -55,7 +57,10 @@ export function confirmAiExternalSendWithRedaction(
   docTitle: string,
   docText = '',
 ): Promise<{ approved: boolean; text: string; redacted: boolean }> {
-  const red = redactPiiText(docText);
+  const red = redactForAi(docText);
+  const profile = getAiPrivacy();
+  if (profile === 'local_only') { toast(t71('aiLocalOnlyBlocked'), 4500); return Promise.resolve({ approved: false, text: '', redacted: false }); }
+  if (profile === 'pii_masked' && docText) return Promise.resolve({ approved: true, text: red.redacted, redacted: red.count > 0 });
   if (aiSendApprovedSession) {
     const useMask = aiMaskPiiSession && red.count > 0;
     return Promise.resolve({ approved: true, text: useMask ? red.redacted : docText, redacted: useMask });
@@ -123,6 +128,20 @@ export async function confirmAiExternalSend(providerName: string, docTitle: stri
   return res.approved;
 }
 
+export const uiLangName = () => AI_LANGUAGES.find(l => l.code === getLang())!.value;
+/** One question to the configured AI, with the privacy rules applied. Null when the user cancels. Throws a readable error without a key. */
+export async function askConfiguredAi(title: string, question: string, context: string): Promise<string | null> {
+  const s = loadAiSettings();
+  if (!aiReady(s)) throw new Error(t71('aiNeedKey'));
+  let text = context;
+  if (s.provider !== 'local') {
+    const c = await confirmAiExternalSendWithRedaction(AI_PROVIDERS[s.provider].name, title, context);
+    if (!c.approved) return null;
+    text = c.text;
+  }
+  return callAi(s.provider, s.apiKeys[s.provider] ?? '', s.model, [{ role: 'user', content: question }], text);
+}
+
 export interface AiDocContext {
   title: () => string;
   /** Returns currently selected text (if any), else current page / document text. */
@@ -181,14 +200,14 @@ export function attachAiControls(root: HTMLElement, ctx: AiDocContext): { button
   const settingsBox = h('div', { class: 'ai-settings stack', style: { display: 'none' } });
   const chatBox = h('div', { class: 'ai-chat', 'data-testid': 'ai-chat' });
   const statusLine = h('div', { class: 'ai-status muted' });
-  const langSel = h('select', { class: 'ai-lang-sel', 'aria-label': 'Jezik prevoda', 'data-testid': 'ai-lang' },
+  const langSel = h('select', { class: 'ai-lang-sel', 'aria-label': t71('trLang'), 'data-testid': 'ai-lang' },
     ...AI_LANGUAGES.map(l => h('option', { value: l.value }, l.label)),
   ) as HTMLSelectElement;
 
   const input = h('textarea', {
     class: 'ai-input',
     rows: 2,
-    placeholder: 'Postavi pitanje o dokumentu…',
+    placeholder: t71('apAsk'),
     'data-testid': 'ai-input',
   }) as HTMLTextAreaElement;
   const sendBtn = h('button', { class: 'btn primary ai-send', 'data-testid': 'ai-send', onclick: () => askPrompt(input.value) }, '➤') as HTMLButtonElement;
@@ -209,6 +228,10 @@ export function attachAiControls(root: HTMLElement, ctx: AiDocContext): { button
       placeholder: AI_PROVIDERS[s.provider].keyPlaceholder,
       'data-testid': 'ai-key',
     }) as HTMLInputElement;
+    const urlInput = h('input', { class: 'input', type: 'url', value: s.localUrl ?? DEFAULT_LOCAL_URL, 'data-testid': 'ai-local-url' }) as HTMLInputElement;
+    const urlField = h('div', { class: 'stack' }, h('label', { class: 'field' }, h('span', {}, t71('apLocalUrl')), urlInput), h('p', { class: 'muted', style: { margin: '0', fontSize: '12px' } }, t71('apLocalHint')));
+    const keyField = h('label', { class: 'field' }, h('span', {}, t71('apKey')), keyInput);
+    const syncProv = () => { const l = provSel.value === 'local'; urlField.style.display = l ? '' : 'none'; keyField.style.display = l ? 'none' : ''; };
     const testStatus = h('p', { class: 'muted', style: { margin: '0', fontSize: '13px' } });
 
     provSel.onchange = () => {
@@ -218,7 +241,9 @@ export function attachAiControls(root: HTMLElement, ctx: AiDocContext): { button
       modelInput.placeholder = AI_PROVIDERS[p].defaultModel;
       keyInput.value = cur.apiKeys[p] || '';
       keyInput.placeholder = AI_PROVIDERS[p].keyPlaceholder;
+      syncProv();
     };
+    syncProv();
 
     const saveCurrent = () => {
       const cur = loadAiSettings();
@@ -227,33 +252,35 @@ export function attachAiControls(root: HTMLElement, ctx: AiDocContext): { button
       cur.model = modelInput.value.trim() || AI_PROVIDERS[p].defaultModel;
       if (keyInput.value.trim()) cur.apiKeys[p] = keyInput.value.trim();
       else delete cur.apiKeys[p];
+      if (p === 'local') { const u = normalizeLocalUrl(urlInput.value); if (!u) throw new Error(t71('localUrlBad')); cur.localUrl = u; }
       saveAiSettings(cur);
       return cur;
     };
 
     settingsBox.replaceChildren(
-      h('p', { class: 'ai-privacy' }, '🌐 Online opcija: AI sa API ključem i opciona Google Drive sinhronizacija koriste internet. Sve ostale funkcije (PDF, Word, Excel, OCR, Sef, E-računi, GiroCode) rade 100% offline. Ključ ostaje samo na ovom uređaju.'),
-      h('label', { class: 'field' }, h('span', {}, 'Provajder'), provSel),
+      h('button', { class: 'btn', 'data-testid': 'ai-use-offline', onclick: () => { setSettingsOpen(false); void runOffline(); } }, '📴 ' + t71('laButton')),
+      h('p', { class: 'ai-privacy' }, '🌐 ' + t71('apOnline')),
+      h('label', { class: 'field' }, h('span', {}, t71('apProvider')), provSel),
       h('label', { class: 'field' }, h('span', {}, 'Model'), modelInput),
-      h('label', { class: 'field' }, h('span', {}, 'API ključ'), keyInput),
+      urlField, keyField,
       testStatus,
       h('div', { class: 'row wrap' },
-        h('button', { class: 'btn primary', 'data-testid': 'ai-save-settings', onclick: () => { saveCurrent(); toast('AI podešavanja sačuvana ✓'); setSettingsOpen(false); } }, 'Sačuvaj'),
+        h('button', { class: 'btn primary', 'data-testid': 'ai-save-settings', onclick: () => { try { saveCurrent(); toast(t71('saved')); setSettingsOpen(false); } catch (e) { testStatus.textContent = (e as Error).message; testStatus.className = 'error'; } } }, t71('save')),
         h('button', { class: 'btn', 'data-testid': 'ai-test-btn', onclick: async () => {
-          const cur = saveCurrent();
-          const key = cur.apiKeys[cur.provider] || '';
-          if (!key) { testStatus.textContent = 'Unesi API ključ prije testiranja.'; testStatus.className = 'error'; return; }
-          testStatus.textContent = 'Testiram vezu…'; testStatus.className = 'muted';
           try {
+            const cur = saveCurrent();
+            const key = cur.apiKeys[cur.provider] || '';
+            if (!aiReady(cur)) { testStatus.textContent = t71('aiNeedKey'); testStatus.className = 'error'; return; }
+            testStatus.textContent = t71('working'); testStatus.className = 'muted';
             const reply = await callAi(cur.provider, key, cur.model, [{ role: 'user', content: 'Odgovori samo sa: OK' }]);
-            testStatus.textContent = '✓ Veza radi (' + AI_PROVIDERS[cur.provider].badge + '): ' + reply.slice(0, 40);
+            testStatus.textContent = '✓ ' + t71('apWorks') + ' (' + AI_PROVIDERS[cur.provider].badge + '): ' + reply.slice(0, 40);
             testStatus.className = '';
           } catch (e) {
-            testStatus.textContent = '✕ Greška: ' + (e as Error).message;
+            testStatus.textContent = '✕ ' + (e as Error).message;
             testStatus.className = 'error';
           }
-        } }, 'Testiraj vezu'),
-        h('button', { class: 'btn', onclick: () => { const p = provSel.value as AiProviderId; clearAiKey(p); keyInput.value = ''; toast('Ključ obrisan.'); } }, 'Obriši ključ'),
+        } }, t71('apTest')),
+        h('button', { class: 'btn', onclick: () => { const p = provSel.value as AiProviderId; clearAiKey(p); keyInput.value = ''; toast(t71('saved')); } }, t71('apDelKey')),
       ),
     );
   }
@@ -262,8 +289,8 @@ export function attachAiControls(root: HTMLElement, ctx: AiDocContext): { button
     if (!messages.length) {
       chatBox.replaceChildren(
         h('div', { class: 'ai-empty muted' },
-          h('p', {}, 'Izaberi brzu radnju iznad ili postavi pitanje o otvorenom dokumentu.'),
-          h('p', { style: { fontSize: '12px' } }, '💡 Savjet: Za besplatnu upotrebu klikni ⚙️ i unesi svoj Gemini ili Groq ključ, ili koristi 🤖 „Pošalji Grok Botu“.'),
+          h('p', {}, t71('apEmpty')),
+          h('p', { style: { fontSize: '12px' } }, '💡 ' + t71('apTip')),
         ),
       );
       return;
@@ -280,10 +307,10 @@ export function attachAiControls(root: HTMLElement, ctx: AiDocContext): { button
           m.role === 'assistant'
             ? h('div', { class: 'ai-msg-actions' },
                 h('button', { class: 'ai-mini-btn', onclick: async () => {
-                  try { await navigator.clipboard.writeText(m.content); toast('Odgovor kopiran ✓'); } catch { toast('Kopiranje nije uspjelo'); }
-                } }, '📋 Kopiraj'),
+                  try { await navigator.clipboard.writeText(m.content); toast(t71('copied')); } catch { toast(t71('copyFail')); }
+                } }, '📋 ' + t71('copy')),
                 ctx.insertText
-                  ? h('button', { class: 'ai-mini-btn', onclick: () => { ctx.insertText!(m.content); toast('Ubačeno u dokument ✓'); } }, '➕ Ubaci u dokument')
+                  ? h('button', { class: 'ai-mini-btn', onclick: () => { ctx.insertText!(m.content); toast(t71('saved')); } }, '➕ ' + t71('insert'))
                   : null,
                 ...detectedDates.map(d =>
                   h('button', {
@@ -305,18 +332,19 @@ export function attachAiControls(root: HTMLElement, ctx: AiDocContext): { button
     chatBox.scrollTop = chatBox.scrollHeight;
   }
 
-  async function askPrompt(rawPrompt: string) {
+  async function askPrompt(rawPrompt: string, forceAi = false) {
     const prompt = rawPrompt.trim();
     if (!prompt || busy) return;
+    if (offlineCheck.checked && !forceAi) { input.value = ''; await runOffline(prompt); return; }
     const s = loadAiSettings();
     const key = s.apiKeys[s.provider] || '';
-    if (!key) {
+    if (!aiReady(s)) {
       setSettingsOpen(true);
-      toast('Unesi svoj besplatni Gemini / Groq ili xAI ključ u podešavanjima, ili koristi „Pošalji Grok Botu“.', 4000);
+      toast(t71('aiNeedKey'), 4000);
       return;
     }
     const rawDocText = await ctx.getDocumentText();
-    const confirmRes = await confirmAiExternalSendWithRedaction(AI_PROVIDERS[s.provider].name, ctx.title(), rawDocText);
+    const confirmRes = s.provider === 'local' ? { approved: true, text: rawDocText } : await confirmAiExternalSendWithRedaction(AI_PROVIDERS[s.provider].name, ctx.title(), rawDocText);
     if (!confirmRes.approved) return;
 
     busy = true;
@@ -330,7 +358,7 @@ export function attachAiControls(root: HTMLElement, ctx: AiDocContext): { button
       messages.push({ role: 'assistant', content: reply });
       statusLine.textContent = '';
     } catch (e) {
-      messages.push({ role: 'assistant', content: '⚠️ Greška: ' + (e as Error).message });
+      messages.push({ role: 'assistant', content: '⚠️ ' + (e as Error).message });
       statusLine.textContent = '';
     } finally {
       busy = false;
@@ -339,29 +367,56 @@ export function attachAiControls(root: HTMLElement, ctx: AiDocContext): { button
     }
   }
 
+  /** Built-in assistant: runs on this device, no key, no download, no network. */
+  async function runOffline(question?: string) {
+    if (busy) return;
+    const L = await import('./localAi');
+    const text = await ctx.getDocumentText();
+    const q = (s: string) => '> ' + s.replace(/\s+/g, ' ');
+    let out: string;
+    if (!text.trim()) out = t71('noText');
+    else if (question) {
+      const a = L.answerOffline(question, text);
+      out = a ? t71('laFound') + '\n\n' + a.quotes.map(q).join('\n\n') : t71('laNotFound');
+    } else {
+      const a = L.analyzeDocumentOffline(text, ctx.title());
+      const f = a.facts;
+      out = '**' + t71('docType') + ':** ' + t71(('dt_' + a.docType) as K71)
+        + (f.amounts.length ? '\n\n**' + t71('amount') + '**\n' + f.amounts.slice(0, 6).map(x => '- ' + (x.label ? x.label + ': ' : '') + x.value.toFixed(2) + ' €').join('\n') : '')
+        + (f.deadlines.length ? '\n\n**' + t71('deadlines') + '**\n' + f.deadlines.slice(0, 5).map(x => '- ' + x.displayDate + ': ' + x.context.replace(/\s+/g, ' ')).join('\n') : '')
+        + (f.refs.length || f.ibans.length ? '\n\n**' + t71('refNo') + '**\n' + [...f.refs.map(x => '- ' + x.label + ': ' + x.value), ...f.ibans.map(x => '- IBAN: ' + x)].join('\n') : '')
+        + '\n\n**' + t71('exSummary') + '**\n\n' + a.summary.map(q).join('\n\n');
+    }
+    messages.push({ role: 'user', content: '📴 ' + (question ?? t71('laButton')) }, { role: 'assistant', content: out + '\n\n' + t71('offlineNote') });
+    renderMessages();
+  }
+  const offlineCheck = h('input', { type: 'checkbox', checked: !aiReady(loadAiSettings()) || getAiPrivacy() === 'local_only', 'data-testid': 'ai-offline-mode' }) as HTMLInputElement;
+
   input.addEventListener('keydown', e => {
     if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); askPrompt(input.value); }
   });
 
   const quickBar = h('div', { class: 'ai-quick' },
-    h('button', { class: 'ai-chip', 'data-testid': 'ai-summarize', onclick: () => askPrompt('Sažmi ovaj dokument jasno i pregledno u nekoliko pasusa.') }, '📝 Sažmi'),
-    h('button', { class: 'ai-chip', 'data-testid': 'ai-letter-deadlines', onclick: () => askPrompt(OFFICIAL_LETTER_PROMPT) }, '📬 Objasni dopis (rokovi i iznosi)'),
-    h('button', { class: 'ai-chip', 'data-testid': 'ai-keypoints', onclick: () => askPrompt('Izvuci najvažnije ključne tačke, datume, iznose i akcione korake iz ovog dokumenta.') }, '🎯 Ključne tačke'),
+    h('button', { class: 'ai-chip', 'data-testid': 'ai-offline-analyze', onclick: () => void runOffline() }, '📴 ' + t71('laButton')),
+    h('label', { class: 'ai-chip', title: t71('laMode') }, offlineCheck, ' ' + t71('laMode')),
+    h('button', { class: 'ai-chip', 'data-testid': 'ai-summarize', onclick: () => askPrompt('Sažmi ovaj dokument jasno i pregledno u nekoliko pasusa.', true) }, '📝 ' + t71('apSum')),
+    h('button', { class: 'ai-chip', 'data-testid': 'ai-letter-deadlines', onclick: () => askPrompt(OFFICIAL_LETTER_PROMPT, true) }, '📬 ' + t71('apLetter')),
+    h('button', { class: 'ai-chip', 'data-testid': 'ai-keypoints', onclick: () => askPrompt('Izvuci najvažnije ključne tačke, datume, iznose i akcione korake iz ovog dokumenta.', true) }, '🎯 ' + t71('apKeys')),
     h('div', { class: 'ai-translate-wrap' },
-      h('button', { class: 'ai-chip', 'data-testid': 'ai-translate', onclick: () => askPrompt('Prevedi sadržaj ovog dokumenta na ' + langSel.value + ', čuvajući strukturu i značenje.') }, '🌐 Prevedi'),
+      h('button', { class: 'ai-chip', 'data-testid': 'ai-translate', onclick: () => askPrompt('Prevedi sadržaj ovog dokumenta na ' + langSel.value + ', čuvajući strukturu i značenje.', true) }, '🌐 ' + t71('apTr')),
       langSel,
     ),
   );
 
   panel.append(
     h('div', { class: 'ai-head' },
-      h('strong', {}, '✨ AI pomoćnik'),
+      h('strong', {}, '✨ ' + t71('apTitle')),
       h('div', { class: 'row' },
-        h('button', { class: 'icon-btn', title: 'Pošalji Grok Botu (besplatno)', onclick: () => triggerSendToGrokBot(ctx) }, '🤖'),
-        h('button', { class: 'icon-btn', title: 'AI podešavanja (API ključ)', 'data-testid': 'ai-settings-btn', onclick: () => {
+        h('button', { class: 'icon-btn', title: t71('apShareGrok'), onclick: () => triggerSendToGrokBot(ctx) }, '🤖'),
+        h('button', { class: 'icon-btn', title: t71('apSettings'), 'data-testid': 'ai-settings-btn', onclick: () => {
           setSettingsOpen(!showSettings);
         } }, '⚙️'),
-        h('button', { class: 'icon-btn', title: 'Zatvori AI panel', onclick: () => toggle(false) }, '✕'),
+        h('button', { class: 'icon-btn', title: t71('close'), onclick: () => toggle(false) }, '✕'),
       ),
     ),
     settingsBox,
@@ -379,7 +434,7 @@ export function attachAiControls(root: HTMLElement, ctx: AiDocContext): { button
     root.classList.toggle('ai-open', open);
     if (open) {
       const s = loadAiSettings();
-      if (!s.apiKeys[s.provider]) {
+      if (!aiReady(s)) {
         setSettingsOpen(true);
       }
     }
@@ -395,14 +450,14 @@ export function attachAiControls(root: HTMLElement, ctx: AiDocContext): { button
 
   const grokBtn = h('button', {
     class: 'btn ai-top-btn',
-    title: 'Pošalji Grok Botu (besplatno, 1 dodir)',
+    title: t71('apShareGrok'),
     'data-testid': 'send-grok-bot',
     onclick: () => triggerSendToGrokBot(ctx),
   }, '🤖 Grok Bot');
 
   const aiBtn = h('button', {
     class: 'btn ai-top-btn',
-    title: 'Ugrađeni AI pomoćnik',
+    title: t71('apTitle'),
     'data-testid': 'ai-panel-btn',
     onclick: () => toggle(),
   }, '✨ AI');

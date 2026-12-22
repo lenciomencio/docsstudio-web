@@ -47,6 +47,19 @@ export async function putDoc(meta: Meta, data?: unknown): Promise<void> {
   if (data !== undefined) await tx('data', 'readwrite', s => s.put(data, meta.id));
   await tx('meta', 'readwrite', s => s.put(meta));
 }
+/** Writes several documents in ONE transaction: either all of them are stored or none. */
+export async function putDocsAtomic(recs: { meta: Meta; data: unknown }[]): Promise<void> {
+  const d = await db();
+  await new Promise<void>((resolve, reject) => {
+    const t = d.transaction(['data', 'meta'], 'readwrite');
+    t.oncomplete = () => resolve();
+    t.onerror = () => reject(t.error);
+    t.onabort = () => reject(t.error ?? new Error('aborted'));
+    try {
+      for (const r of recs) { t.objectStore('data').put(r.data, r.meta.id); t.objectStore('meta').put(r.meta); }
+    } catch (e) { try { t.abort(); } catch { /* */ } reject(e); }
+  });
+}
 export async function renameDoc(id: string, name: string) {
   const m = await getMeta(id);
   // a rename counts as a change, so Google Drive sync sends the new name to the other devices

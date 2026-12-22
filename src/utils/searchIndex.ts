@@ -170,3 +170,9 @@ export async function searchDocuments(query: string, limit = 25): Promise<Search
 
   return hits.sort((a, b) => b.score - a.score).slice(0, limit);
 }
+
+/** Page texts kept in the index (includes recognised text of scans). */
+export async function indexedPages(id: string): Promise<Record<number, string> | undefined> {
+  const e = memStore.get(id) ?? (await listAllEntries()).find(x => x.id === id);
+  return e?.pages && Object.keys(e.pages).length ? e.pages : undefined;
+}

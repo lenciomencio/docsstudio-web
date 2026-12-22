@@ -11,6 +11,7 @@ import { openInstantFormsModal } from '../core/forms';
 import { openReadAloudBar } from '../core/tts';
 import { openDeadlinesModal } from '../utils/deadlines';
 import { openBehoerdenModal } from '../utils/behoerden';
+import { t71 } from '../i18n71';
 import { openPdfPreflightModal } from '../utils/convertCenter';
 import { upsertInboxFromDoc } from '../utils/smartInbox';
 import { extractZugferdFromPdf, openEInvoiceModal } from '../utils/einvoice';
@@ -155,6 +156,32 @@ export function mount(root: HTMLElement, state: State, api: EditorApi) {
       upsertInboxFromDoc(api.meta.id, api.meta.name, txt);
       await openBehoerdenModal({ docId: api.meta.id, docName: api.meta.name, text: txt });
     } }, tr6('behBtn')),
+    !api.meta.id.startsWith('stream-') ? h('button', { class: 'vb-btn vb-text', title: t71('wfTitle'), 'data-testid': 'pdf-workflow-btn', onclick: async () => {
+      save.flush();
+      const { openWorkflowModal } = await import('../utils/casesUi');
+      await openWorkflowModal({
+        docId: api.meta.id, docName: api.meta.name,
+        getText: async () => { await docsReady(); const p: string[] = []; for (let i = 0; i < Math.min(state.pages.length, 15); i++) p.push(await pageText(i)); return p.join('\n\n'); },
+        ocr: async onP => {
+          const [{ ocrPdfPages }, { autoOcrLangs }] = await Promise.all([import('../core/pdftext'), import('../core/ocr')]);
+          await ensureSrcBytes();
+          const out: string[] = [];
+          for (const s of state.srcs) out.push(...(await ocrPdfPages(s, autoOcrLangs(getLang()), onP)).map(p => p.text));
+          return out.join('\n\n');
+        },
+        onRename: async n => { await api.rename(n); const ti = root.querySelector<HTMLInputElement>('.title-input'); if (ti) ti.value = n; },
+      });
+    } }, '🧭 ' + t71('wfTitle')) : null,
+    h('button', { class: 'vb-btn vb-text', title: t71('hubBescheid'), 'data-testid': 'pdf-bescheid-btn', onclick: async () => {
+      await docsReady();
+      const p: string[] = []; for (let i = 0; i < Math.min(state.pages.length, 15); i++) p.push(await pageText(i));
+      const { openBescheidModal } = await import('../utils/proUi');
+      await openBescheidModal({ text: p.join('\n\n'), docName: api.meta.name, docId: api.meta.id });
+    } }, '⚖️ ' + t71('hubBescheid')),
+    h('button', { class: 'vb-btn vb-text', title: t71('trTitle'), 'data-testid': 'pdf-translate-btn', onclick: async () => {
+      const { openPdfTranslateModal } = await import('../utils/translateUi');
+      openPdfTranslateModal({ name: api.meta.name, getBytes: async () => { await docsReady(); return bakeAll(); } });
+    } }, '🌐 ' + t71('apTr') + ' PDF'),
     h('button', { class: 'vb-btn vb-text', title: 'Kontrola kvaliteta PDF-a (Preflight)', 'data-testid': 'pdf-preflight-btn', onclick: async () => {
       const bytes = state.srcs?.[0] || await bakeAll();
       const txts: string[] = [];
@@ -1281,7 +1308,12 @@ export function mount(root: HTMLElement, state: State, api: EditorApi) {
   }
 
   /** Text of one page in reading order, including text boxes added in the editor. */
+  /** A button may be tapped before the PDF has finished loading; without this the text would come back empty. */
+  async function docsReady() {
+    for (let n = 0; n < 300 && !disposed && (!docs.length || !state.pages.length); n++) await new Promise(r => setTimeout(r, 50));
+  }
   async function pageText(i: number): Promise<string> {
+    await docsReady();
     const ref = state.pages[i];
     if (!ref || !docs[ref.src]) return '';
     const page = await docs[ref.src].getPage(ref.index + 1);

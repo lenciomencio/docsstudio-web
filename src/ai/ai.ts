@@ -6,8 +6,11 @@
 
 import { bridge, bytesToBase64 } from '../android';
 import { toast } from '../ui';
+import { t71 } from '../i18n71';
 
-export type AiProviderId = 'gemini' | 'groq' | 'xai';
+import { isPrivateHost } from '../utils/wifiPairing';
+
+export type AiProviderId = 'gemini' | 'groq' | 'xai' | 'local';
 
 export interface AiProviderInfo {
   id: AiProviderId;
@@ -43,13 +46,44 @@ export const AI_PROVIDERS: Record<AiProviderId, AiProviderInfo> = {
     keyPlaceholder: 'xai-...',
     helpUrl: 'https://console.x.ai/',
   },
+  // Runs on the user's own computer; needs a started server there. This is NOT the built-in offline assistant.
+  local: {
+    id: 'local',
+    name: 'Local AI Server (PC / LAN)',
+    badge: 'PC / LAN',
+    defaultModel: 'llama3.2',
+    keyPlaceholder: '',
+    helpUrl: 'https://ollama.com/download',
+  },
 };
 
 export interface AiSettings {
   provider: AiProviderId;
   model: string;
   apiKeys: Partial<Record<AiProviderId, string>>;
+  /** Address of the local AI server (OpenAI-compatible) */
+  localUrl?: string;
 }
+
+export const DEFAULT_LOCAL_URL = 'http://localhost:11434/v1';
+/** Only this device or the home network is accepted, so "local" can never mean a server on the internet. */
+export function normalizeLocalUrl(raw: string): string | null {
+  try {
+    const u = new URL(raw.trim() || DEFAULT_LOCAL_URL);
+    if (!/^https?:$/.test(u.protocol) || !isPrivateHost(u.hostname) || u.username || u.password) return null;
+    return (u.origin + u.pathname).replace(/\/+$/, '');
+  } catch { return null; }
+}
+
+export type AiPrivacy = 'local_only' | 'pii_masked' | 'manual_confirm';
+export const AI_PRIVACY_KEY = 'ds_ai_privacy_v1';
+export function getAiPrivacy(storage: Pick<Storage, 'getItem'> | undefined = typeof localStorage !== 'undefined' ? localStorage : undefined): AiPrivacy {
+  const v = storage?.getItem(AI_PRIVACY_KEY);
+  return v === 'local_only' || v === 'pii_masked' ? v : 'manual_confirm';
+}
+export const setAiPrivacy = (v: AiPrivacy, storage: Pick<Storage, 'setItem'> | undefined = typeof localStorage !== 'undefined' ? localStorage : undefined) => storage?.setItem(AI_PRIVACY_KEY, v);
+/** Ready to send: a key for the online services, nothing for the local server. */
+export const aiReady = (s: AiSettings) => s.provider === 'local' || !!s.apiKeys[s.provider];
 
 export const AI_STORAGE_KEY = 'ds_ai_settings_v1';
 
@@ -70,7 +104,7 @@ export function loadAiSettings(storage: Pick<Storage, 'getItem'> | undefined = t
         }
       }
     }
-    return { provider, model, apiKeys };
+    return { provider, model, apiKeys, ...(typeof parsed?.localUrl === 'string' ? { localUrl: parsed.localUrl } : {}) };
   } catch {
     return fallback;
   }
@@ -115,6 +149,7 @@ export function buildAiRequest(
   model: string,
   messages: AiMessage[],
   docContext?: string,
+  localUrl?: string,
 ): BuiltRequest {
   const cleanModel = (model || AI_PROVIDERS[provider].defaultModel).trim();
   const sysText = docContext
@@ -141,7 +176,9 @@ export function buildAiRequest(
     };
   }
 
-  const endpoint = provider === 'groq'
+  const base = provider === 'local' ? normalizeLocalUrl(localUrl ?? DEFAULT_LOCAL_URL) : null;
+  if (provider === 'local' && !base) throw new Error(t71('localUrlBad'));
+  const endpoint = provider === 'local' ? base + '/chat/completions' : provider === 'groq'
     ? 'https://api.groq.com/openai/v1/chat/completions'
     : 'https://api.x.ai/v1/chat/completions';
 
@@ -159,7 +196,7 @@ export function buildAiRequest(
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: 'Bearer ' + apiKey,
+        ...(apiKey ? { Authorization: 'Bearer ' + apiKey } : {}),
       },
       body: JSON.stringify(body),
     },
@@ -187,9 +224,12 @@ export async function callAi(
   messages: AiMessage[],
   docContext?: string,
 ): Promise<string> {
-  if (!apiKey.trim()) throw new Error('Unesi API ključ u podešavanjima.');
-  const req = buildAiRequest(provider, apiKey.trim(), model, messages, docContext);
-  const res = await fetch(req.url, req.init);
+  if (provider !== 'local' && getAiPrivacy() === 'local_only') throw new Error(t71('aiLocalOnlyBlocked'));
+  if (provider !== 'local' && !apiKey.trim()) throw new Error(t71('aiNeedKey'));
+  const req = buildAiRequest(provider, apiKey.trim(), model, messages, docContext, loadAiSettings().localUrl);
+  let res: Response;
+  try { res = await fetch(req.url, req.init); }
+  catch (e) { throw provider === 'local' ? new Error(t71('localNoAnswer')) : e; }
   const json = await res.json().catch(() => null);
   if (!res.ok) {
     const errMsg = json?.error?.message || json?.message || ('HTTP ' + res.status);

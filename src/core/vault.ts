@@ -1,5 +1,5 @@
 import { h, modal, toast } from '../ui';
-import { encryptJson, decryptJson, EncryptedBlob, isEncryptedBlob } from '../utils/crypto';
+import { encryptJson, decryptJson, encryptBytes, decryptBytes, EncryptedBlob, isEncryptedBlob } from '../utils/crypto';
 import { migratePlaintextFormsProfile, unlockEncryptedFormsProfile, lockEncryptedFormsProfile, decryptFormsProfileToPlaintext } from './forms';
 import { setSecureScreen, printDocument } from '../android';
 import { t7 } from '../i18n7';
@@ -107,6 +107,8 @@ export interface VaultNote {
 let vaultUnlockedSession = false;
 let activeSessionPin: string | null = null;
 let lastVaultActivityMs = Date.now();
+/** Unlocked family members of this session: member id -> that member's own data key. */
+const familySessions = new Map<string, Uint8Array>();
 const autoLockListeners = new Set<() => void>();
 
 export function isVaultSessionUnlocked(): boolean { return vaultUnlockedSession; }
@@ -120,6 +122,7 @@ export function lockVaultSession(): void {
   vaultUnlockedSession = false;
   activeSessionPin = null;
   lockEncryptedFormsProfile();
+  lockAllFamilyMembers();
 }
 
 export function getVaultAutoLockMinutes(
@@ -153,7 +156,7 @@ export function checkVaultAutoLock(
   now = Date.now(),
   storage: Pick<Storage, 'getItem'> | undefined = typeof localStorage !== 'undefined' ? localStorage : undefined,
 ): boolean {
-  if (!vaultUnlockedSession) return false;
+  if (!vaultUnlockedSession && !familySessions.size) return false;
   const mins = getVaultAutoLockMinutes(storage);
   if (mins <= 0) return false;
   if (now - lastVaultActivityMs >= mins * 60_000) {
@@ -167,7 +170,7 @@ export function checkVaultAutoLock(
 }
 
 if (typeof window !== 'undefined') {
-  const bump = () => { if (vaultUnlockedSession) touchVaultActivity(); };
+  const bump = () => { if (vaultUnlockedSession || familySessions.size) touchVaultActivity(); };
   window.addEventListener('pointerdown', bump, { passive: true });
   window.addEventListener('keydown', bump, { passive: true });
   setInterval(() => { checkVaultAutoLock(); }, 15_000);
@@ -376,7 +379,105 @@ export async function saveVaultNotes(
   storage.setItem(VAULT_NOTES_KEY, JSON.stringify(blob));
 }
 
-function showRecoveryKeyModal(recoveryKey: string, onDone: () => void) {
+// ---------- Family Vault (v7.1) ----------
+// The existing vault above stays the owner's vault and is not changed. Every other family member gets an
+// own storage entry with an own random 256-bit data key. That key is wrapped twice, each time with a fresh
+// random salt: once by the member's PIN and once by the member's own Recovery Key. No member's PIN or
+// Recovery Key opens anything that belongs to somebody else, and there is no master key.
+export const FAMILY_INDEX_KEY = 'ds_family_index_v1';
+export const FAMILY_PREFIX = 'ds_family_vault_v1:';
+export const FAMILY_ROLES = ['partner', 'child', 'parent', 'other'] as const;
+export type FamilyRole = typeof FAMILY_ROLES[number];
+export interface FamilyMember { id: string; name: string; role: FamilyRole; createdAt: number }
+interface FamilyRecord { v: 1; pinWrap: EncryptedBlob; recoveryWrap: EncryptedBlob; data: EncryptedBlob }
+type FullStore = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
+const defStore = (): FullStore | undefined => (typeof localStorage !== 'undefined' ? localStorage : undefined);
+const b64 = (u: Uint8Array) => btoa(String.fromCharCode(...u));
+const pinOk = (pin: string) => /^\d{4,6}$/.test(pin);
+
+export function listFamily(st: Pick<Storage, 'getItem'> | undefined = defStore()): FamilyMember[] {
+  try { const a = JSON.parse(st?.getItem(FAMILY_INDEX_KEY) ?? '[]'); return Array.isArray(a) ? a : []; } catch { return []; }
+}
+function readFamily(id: string, st: Pick<Storage, 'getItem'> | undefined): FamilyRecord | null {
+  try {
+    const r = JSON.parse(st?.getItem(FAMILY_PREFIX + id) ?? 'null');
+    return r?.v === 1 && isEncryptedBlob(r.pinWrap) && isEncryptedBlob(r.recoveryWrap) && isEncryptedBlob(r.data) ? r : null;
+  } catch { return null; }
+}
+const writeFamily = (id: string, r: FamilyRecord, st: FullStore) => st.setItem(FAMILY_PREFIX + id, JSON.stringify(r));
+
+export async function addFamilyMember(input: { name: string; role: FamilyRole; pin: string }, st: FullStore | undefined = defStore()): Promise<{ member: FamilyMember; recoveryKey: string }> {
+  if (!st) throw new Error('storage');
+  if (!pinOk(input.pin)) throw new Error('pin');
+  if (!input.name.trim()) throw new Error('name');
+  const member: FamilyMember = { id: 'f' + Array.from(crypto.getRandomValues(new Uint8Array(8))).map(x => x.toString(16).padStart(2, '0')).join(''), name: input.name.trim(), role: input.role, createdAt: Date.now() };
+  const dek = crypto.getRandomValues(new Uint8Array(32));
+  const recoveryKey = generateRecoveryKey();
+  writeFamily(member.id, { v: 1, pinWrap: await encryptBytes(dek, input.pin), recoveryWrap: await encryptBytes(dek, normalizeRecoveryKey(recoveryKey)), data: await encryptJson([], b64(dek)) }, st);
+  st.setItem(FAMILY_INDEX_KEY, JSON.stringify([...listFamily(st), member]));
+  familySessions.set(member.id, dek);
+  touchVaultActivity();
+  return { member, recoveryKey };
+}
+/** Opens one member's vault with that member's PIN. False for any other PIN. */
+export async function unlockFamilyMember(id: string, pin: string, st: FullStore | undefined = defStore()): Promise<boolean> {
+  const r = readFamily(id, st);
+  if (!r || !pinOk(pin)) return false;
+  try { familySessions.set(id, await decryptBytes(r.pinWrap, pin)); touchVaultActivity(); return true; } catch { return false; }
+}
+export const isFamilyUnlocked = (id: string) => familySessions.has(id);
+export function lockFamilyMember(id: string): void { familySessions.get(id)?.fill(0); familySessions.delete(id); }
+export function lockAllFamilyMembers(): void { for (const id of [...familySessions.keys()]) lockFamilyMember(id); }
+
+export async function loadFamilyItems(id: string, st: Pick<Storage, 'getItem'> | undefined = defStore()): Promise<VaultNote[]> {
+  const dek = familySessions.get(id), r = readFamily(id, st);
+  if (!dek || !r) throw new Error('locked');
+  return decryptJson<VaultNote[]>(r.data, b64(dek));
+}
+export async function saveFamilyItems(id: string, items: VaultNote[], st: FullStore | undefined = defStore()): Promise<void> {
+  const dek = familySessions.get(id), r = readFamily(id, st);
+  if (!dek || !r || !st) throw new Error('locked');
+  writeFamily(id, { ...r, data: await encryptJson(items, b64(dek)) }, st);
+}
+/** Sets a new PIN with the member's own Recovery Key. The items stay as they are; the used Recovery Key is replaced. */
+export async function recoverFamilyMember(id: string, recoveryKey: string, newPin: string, st: FullStore | undefined = defStore()): Promise<{ newRecoveryKey: string }> {
+  const r = readFamily(id, st);
+  if (!r || !st) throw new Error('missing');
+  if (!pinOk(newPin)) throw new Error('pin');
+  let dek: Uint8Array;
+  try { dek = await decryptBytes(r.recoveryWrap, normalizeRecoveryKey(recoveryKey)); } catch { throw new Error('recovery'); }
+  const newRecoveryKey = generateRecoveryKey();
+  writeFamily(id, { ...r, pinWrap: await encryptBytes(dek, newPin), recoveryWrap: await encryptBytes(dek, normalizeRecoveryKey(newRecoveryKey)) }, st);
+  familySessions.set(id, dek);
+  touchVaultActivity();
+  return { newRecoveryKey };
+}
+/** Only an unlocked member can be removed, so nobody can erase another person's vault without the PIN. */
+export function removeFamilyMember(id: string, st: FullStore | undefined = defStore()): boolean {
+  if (!st || !familySessions.has(id)) return false;
+  lockFamilyMember(id);
+  st.removeItem(FAMILY_PREFIX + id);
+  st.setItem(FAMILY_INDEX_KEY, JSON.stringify(listFamily(st).filter(m => m.id !== id)));
+  return true;
+}
+
+// ---------- Shared emergency folder (Digitaler Notfallordner) ----------
+// Deliberately readable without a PIN, and therefore separate from all vaults: it holds only what the user types
+// here plus links to documents. A document locked in the vault is never listed while the vault is locked.
+export const EMERGENCY_KEY = 'ds_emergency_folder_v1';
+export interface EmergencyFolder { contacts: { id: string; name: string; phone: string }[]; policies: { id: string; name: string; number: string }[]; docs: { id: string; name: string }[]; notes: string }
+export function loadEmergency(st: Pick<Storage, 'getItem'> | undefined = defStore()): EmergencyFolder {
+  let e: Partial<EmergencyFolder> = {};
+  try { e = JSON.parse(st?.getItem(EMERGENCY_KEY) ?? '{}') ?? {}; } catch { /* empty */ }
+  return { contacts: e.contacts ?? [], policies: e.policies ?? [], docs: e.docs ?? [], notes: e.notes ?? '' };
+}
+export const saveEmergency = (e: EmergencyFolder, st: FullStore | undefined = defStore()) => st?.setItem(EMERGENCY_KEY, JSON.stringify(e));
+export function visibleEmergencyDocs(e: EmergencyFolder, st: Pick<Storage, 'getItem'> | undefined = defStore()): { docs: EmergencyFolder['docs']; hidden: number } {
+  const docs = e.docs.filter(d => vaultUnlockedSession || !isDocLocked(d.id, st));
+  return { docs, hidden: e.docs.length - docs.length };
+}
+
+export function showRecoveryKeyModal(recoveryKey: string, onDone: () => void, keepSecure = false) {
   setSecureScreen(true);
   const codeEl = h('code', {
     'data-testid': 'vault-recovery-key',
@@ -412,7 +513,7 @@ function showRecoveryKeyModal(recoveryKey: string, onDone: () => void) {
       }, t7('vaultRecoveryPrint')),
       h('button', { class: 'btn primary', 'data-testid': 'vault-recovery-done', onclick: () => { m.close(); onDone(); } }, t7('close')),
     ),
-  ), { onClose: () => setSecureScreen(false) });
+  ), { onClose: () => { if (!keepSecure) setSecureScreen(false); } });
 }
 
 function openRecoverWithKeyModal(onChanged: () => void) {

@@ -2,6 +2,8 @@
 @font-face { font-family: 'DejaVu Sans'; src: url('/fonts/DejaVuSans-Bold.ttf') format('truetype'); font-weight: 700; font-display: swap; }
 :root {
   --bg: #f3f4f7; --panel: #ffffff; --text: #1c1f26; --muted: #6b7280; --line: #e3e5ea; --accent: #2f5bea; --accent-soft: #e8eefe; --danger: #d93636;
+  /* used by the 6.0/7.x modules; without them cards fell back to a dark background under dark text */
+  --card: var(--panel); --surface: var(--panel); --fg: var(--text); --border: var(--line);
   --top: env(safe-area-inset-top, 0px); --bottom: env(safe-area-inset-bottom, 0px);
   color-scheme: light;
   font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, 'DejaVu Sans', sans-serif;
@@ -464,13 +466,13 @@ html.android .pdf-page .textLayer, html.android .pdf-page .textLayer :is(span, b
 .einvoice-banner { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 14px; background: color-mix(in srgb, var(--accent, #2563eb) 14%, var(--bg)); border-bottom: 1px solid var(--border); font-size: 13px; flex-wrap: wrap; }
 .giro-preview { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 10px 0; }
 .sep-line { border: 0; border-top: 1px solid var(--border); margin: 8px 0; }
-.tts-bar { position: fixed; left: 50%; bottom: calc(76px + env(safe-area-inset-bottom, 0px)); transform: translateX(-50%); z-index: 40; display: flex; align-items: center; gap: 6px; padding: 8px 10px; background: var(--card, #1e293b); color: var(--fg, #f8fafc); border: 1px solid var(--border); border-radius: 14px; box-shadow: 0 10px 28px rgba(0,0,0,.28); max-width: calc(100vw - 20px); overflow-x: auto; }
+.tts-bar { position: fixed; left: 50%; bottom: calc(76px + env(safe-area-inset-bottom, 0px)); transform: translateX(-50%); z-index: 40; display: flex; align-items: center; gap: 6px; padding: 8px 10px; background: #1e293b; color: #f8fafc; border: 1px solid var(--border); border-radius: 14px; box-shadow: 0 10px 28px rgba(0,0,0,.28); max-width: calc(100vw - 20px); overflow-x: auto; }
 .tts-label { font-size: 16px; }
 .tts-select { background: var(--bg); color: var(--fg); border: 1px solid var(--border); border-radius: 8px; padding: 5px 8px; font-size: 13px; max-width: 155px; }
 
 /* --- DocsStudio 6.0 Hub & Modules --- */
 .v6-hub { display: grid; grid-template-columns: repeat(auto-fill, minmax(148px, 1fr)); gap: 8px; margin: 10px 0 12px; }
-.v6-hub-btn { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 10px 12px; border-radius: 12px; border: 1px solid var(--border); background: var(--card, #1e293b); color: var(--fg, #f8fafc); font-weight: 600; font-size: 13.5px; cursor: pointer; text-align: left; }
+.v6-hub-btn { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 10px 12px; border-radius: 12px; border: 1px solid var(--border); background: #1e293b; color: #f8fafc; font-weight: 600; font-size: 13.5px; cursor: pointer; text-align: left; }
 .v6-hub-btn:hover { border-color: var(--accent, #2563eb); }
 .v6-badge-count { background: #ef4444; color: #fff; font-size: 11px; font-weight: 700; padding: 2px 7px; border-radius: 999px; }
 .v6-modal { display: flex; flex-direction: column; gap: 10px; }
@@ -490,7 +492,7 @@ html.android .pdf-page .textLayer, html.android .pdf-page .textLayer :is(span, b
 .v6-alert.info { background: rgba(59, 130, 246, 0.14); border: 1px solid rgba(59, 130, 246, 0.35); }
 .v6-alert.ok { background: rgba(22, 163, 74, 0.16); border: 1px solid rgba(22, 163, 74, 0.4); }
 .v6-hint { font-size: 12.5px; opacity: .88; }
-.v6-warn-line { font-size: 12.5px; color: #f59e0b; font-weight: 600; }
+.v6-warn-line { font-size: 12.5px; color: light-dark(#b45309, #f59e0b); font-weight: 600; }
 .v6-ul { margin: 4px 0 4px 18px; padding: 0; font-size: 13px; display: flex; flex-direction: column; gap: 4px; }
 .v6-input { background: var(--bg); color: var(--fg); border: 1px solid var(--border); border-radius: 8px; padding: 6px 9px; font-size: 13px; min-width: 110px; }
 .v6-textarea { width: 100%; box-sizing: border-box; background: var(--bg); color: var(--fg); border: 1px solid var(--border); border-radius: 8px; padding: 8px; font-family: inherit; font-size: 13px; resize: vertical; }
@@ -504,3 +506,28 @@ html.android .pdf-page .textLayer, html.android .pdf-page .textLayer :is(span, b
 .doc-status-badge { display: inline-block; margin-left: 6px; padding: 1px 6px; border-radius: 999px; font-size: 10.5px; font-weight: 600; color: #fff; vertical-align: middle; }
 .v6-hub-btn { min-width: 0; overflow-wrap: anywhere; hyphens: auto; }
 .v6-hub-btn > span { min-width: 0; overflow-wrap: anywhere; }
+
+/* DocsStudio 7.1 */
+.k71-row{width:100%;text-align:start;display:flex;flex-direction:column;gap:4px;cursor:pointer;font:inherit;color:inherit;min-height:48px}
+.k71-row .v6-card-head{width:100%}
+.k71-between{justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
+.k71-check{gap:10px;align-items:flex-start;padding:6px 0;min-height:32px;cursor:pointer}
+.k71-check input{flex:none;width:20px;height:20px;margin:0}
+.k71-note{margin:0;font-size:13px}
+.k71-tight{gap:8px}
+.k71-quote{margin:4px 0;padding:6px 10px;border-inline-start:3px solid #8b95a7;font-style:italic;font-size:13px;overflow-wrap:anywhere}
+.k71-read{padding:4px 0}
+.k71-strip{display:flex;flex-direction:column;gap:6px;width:100%;margin:8px 0;padding:10px 12px;border-radius:14px;border:1px solid rgba(128,140,160,.35);background:rgba(128,140,160,.1);color:inherit;font:inherit;text-align:start;cursor:pointer}
+.k71-strip-items{display:flex;flex-wrap:wrap;gap:6px}
+.k71-chip{padding:3px 9px;border-radius:999px;background:rgba(128,140,160,.18);font-size:13px;white-space:nowrap}
+.k71-chip.hot{background:#dc2626;color:#fff}
+.k71-dash,.k71-tools{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:10px}
+.k71-timeline{display:flex;flex-direction:column;border-inline-start:2px solid rgba(128,140,160,.5);padding-inline-start:10px;gap:8px}
+.k71-tl{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.k71-tl-date{font-variant-numeric:tabular-nums;font-size:13px;opacity:.8}
+.k71-tl-text{flex:1 1 160px;overflow-wrap:anywhere}
+.k71-tl.done .k71-tl-text{text-decoration:line-through;opacity:.7}
+.k71-num{display:inline-grid;place-items:center;width:22px;height:22px;border-radius:50%;background:#2f5bea;color:#fff;font-size:12px}
+.k71-letter{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px;max-height:300px;overflow:auto;padding:12px;border-radius:10px;background:#fff;color:#111}
+.k71-pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px}
+.k71-qr{width:180px;height:180px;align-self:center;background:#fff;padding:6px;border-radius:8px}

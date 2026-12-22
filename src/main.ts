@@ -1,5 +1,9 @@
 import { tr, trx } from './i18n6';
 import { t7 } from './i18n7';
+import { t71 } from './i18n71';
+import { migrate70to71 } from './utils/cases';
+import { dashboardStrip, openCasesModal } from './utils/casesUi';
+import { tools71, openToolsModal, openPhoneWifiModal } from './utils/safetyUi';
 import { openCommandPalette } from './utils/commandPalette';
 import './style.css';
 import { h, toast, confirmBox, pickFile, ask, fmtSize, closeTopOverlay, closeAllOverlays } from './ui';
@@ -37,7 +41,7 @@ export const TYPE_INFO: Record<DocType, { label: string; icon: string; color: st
 };
 
 const app = document.getElementById('app')!;
-export const APP_VERSION = '3.0';
+export const APP_VERSION = '4.1';
 
 function langSwitch() {
   const sel = h('select', { class: 'lang-select', 'data-testid': 'lang-select', 'aria-label': t('language') },
@@ -174,37 +178,7 @@ async function home() {
     const { openBackupModal } = await import('./utils/backup');
     openBackupModal(() => home());
   } }, tr('backup'));
-  const wifiBtn = bridge?.startWifiTransfer ? h('button', { class: 'btn big scan-btn', 'data-testid': 'home-wifi', onclick: async () => {
-    const { modal } = await import('./ui');
-    const QRCode = (await import('qrcode')).default;
-    const statusBox = h('div', { class: 'stack' });
-    const m = modal(t7('wifiTitle'), statusBox);
-    const renderWifi = async () => {
-      try {
-        const raw = bridge!.startWifiTransfer!();
-        const info = JSON.parse(raw || '{}');
-        if (!info.running || !info.url) {
-          statusBox.replaceChildren(h('p', { class: 'error' }, info.error || 'Poveži telefon i računar na istu Wi-Fi mrežu i pokušaj ponovo.'));
-          return;
-        }
-        const qrUrl = await QRCode.toDataURL(info.url, { width: 220, margin: 2 });
-        statusBox.replaceChildren(
-          h('p', { class: 'ai-privacy' }, '🔒 Radi samo na tvojoj lokalnoj Wi-Fi mreži (bez interneta), zaštićeno jednokratnim 6-cifrenim PIN-om.'),
-          h('div', { style: { display: 'flex', justifyContent: 'center' } }, h('img', { src: qrUrl, alt: 'Wi-Fi QR', style: { width: '180px', height: '180px', borderRadius: '8px', background: '#fff', padding: '6px' } })),
-          h('div', { class: 'einvoice-grid' },
-            h('div', { class: 'einvoice-row' }, h('span', { class: 'muted' }, 'Adresa u pregledniku'), h('strong', {}, info.url)),
-            h('div', { class: 'einvoice-row' }, h('span', { class: 'muted' }, '6-cifreni PIN'), h('strong', { style: { fontSize: '18px', letterSpacing: '2px' } }, info.pin)),
-          ),
-          h('div', { class: 'row end' },
-            h('button', { class: 'btn danger', onclick: () => { bridge?.stopWifiTransfer?.(); toast('Wi-Fi server zaustavljen.'); m.close(); } }, '⏹ Zaustavi Wi-Fi prenos'),
-          ),
-        );
-      } catch (e) {
-        statusBox.replaceChildren(h('p', { class: 'error' }, 'Greška: ' + (e as Error).message));
-      }
-    };
-    await renderWifi();
-  } }, tr('wifi')) : null;
+  const wifiBtn = bridge?.startWifiTransfer ? h('button', { class: 'btn big scan-btn', 'data-testid': 'home-wifi', onclick: () => openPhoneWifiModal() }, tr('wifi')) : null;
 
   const globalSearchInput = h('input', {
     class: 'recent-filter global-search',
@@ -257,13 +231,16 @@ async function home() {
       walletBanner.className = 'v6-alert warn';
       walletBanner.setAttribute('data-testid', 'home-wallet-expiry-banner');
       walletBanner.replaceChildren(
-        h('span', {}, `🪪 ${alerts.length} dokument(a) u Novčaniku uskoro ističe: ${alerts[0].card.title} (${alerts[0].info.badge})`),
+        h('span', {}, '🪪 ' + t71('walletSoon', { n: alerts.length }) + ' · ' + alerts[0].card.title),
         h('button', { class: 'btn', onclick: () => openDocWalletModal((id) => { location.hash = '#/edit/' + id; }, () => home()) }, tr('wallet')),
       );
     }
   });
 
 
+  const tools = tools71({ onChanged: () => { if (!/^#\/edit\//.test(location.hash)) home(); }, onImport: f => importFile(f) });
+  const strip = h('div', {});
+  void dashboardStrip(() => { if (!/^#\/edit\//.test(location.hash)) home(); }).then(el => { if (el) strip.append(el); }).catch(e => console.error(e));
   const triggerCommandPalette = () => {
     void openCommandPalette({
       onNewDoc: (tp) => { void newOf(tp); },
@@ -289,6 +266,7 @@ async function home() {
       onVault: () => openVaultModal(() => home()),
       onBackup: async () => { const { openBackupModal } = await import('./utils/backup'); openBackupModal(() => home()); },
       onTrash: () => trashBtn.click(),
+      extra: tools.map(x => ({ id: 'cmd-' + x.id, label: x.icon + ' ' + t71(x.label), keywords: x.keywords, run: x.run })),
       onRefreshHome: () => home(),
     });
   };
@@ -322,11 +300,14 @@ async function home() {
       const { openConvertCenterModal } = await import('./utils/convertCenter');
       openConvertCenterModal();
     } }, h('span', {}, tr('convert'))),
+    h('button', { class: 'v6-hub-btn', 'data-testid': 'home-cases', onclick: () => openCasesModal({ onChanged: () => { if (!/^#\/edit\//.test(location.hash)) home(); } }) }, h('span', {}, '📂 ' + t71('hubCases'))),
+    h('button', { class: 'v6-hub-btn', 'data-testid': 'home-tools71', onclick: () => openToolsModal(tools) }, h('span', {}, '🧩 ' + t71('hubTools'))),
   );
 
   const page = h('div', { class: 'home' },
     h('header', { class: 'home-head' }, h('div', { class: 'logo' }, h('img', { class: 'logo-img', src: './icons/icon-192.png', alt: 'DocsStudio' })), h('div', {}, h('h1', {}, 'DocsStudio'), h('p', { class: 'muted' }, t('tagline'))), syncChip(), langSwitch()),
     walletBanner,
+    strip,
     v6Hub,
     h('div', { class: 'home-actions' }, openBtn, scanBtn, pdfToolsBtn, diffBtn, vaultBtn, giroBtn, trashBtn, backupBtn, wifiBtn),
     globalSearchInput,
@@ -545,10 +526,11 @@ function refreshHome() {
 if (bridge) { history.replaceState(null, '', location.pathname + location.search); androidBoot().catch(e => { console.error(e); toast(String(e), 4000); }); }
 else finishRedirectSignIn().finally(() => { route(); initSync(refreshHome); });
 requestPersistence();
+try { migrate70to71(); } catch (e) { console.error(e); }
 
 // Files dropped on desktop
 window.addEventListener('dragover', e => e.preventDefault());
-window.addEventListener('drop', e => { e.preventDefault(); const f = e.dataTransfer?.files?.[0]; if (f) importFile(f); });
+window.addEventListener('drop', e => { if (e.defaultPrevented) return; /* the home page has imported it already */ e.preventDefault(); const f = e.dataTransfer?.files?.[0]; if (f) importFile(f); });
 
 // Service worker (offline)
 if ('serviceWorker' in navigator && import.meta.env.PROD && !bridge) {
@@ -561,6 +543,8 @@ if ('serviceWorker' in navigator && import.meta.env.PROD && !bridge) {
         if (r) setInterval(() => r.update().catch(() => { /* offline */ }), 60 * 60 * 1000);
       },
       onOfflineReady() { toast(t('offlineReady')); },
+      // a new version must not wipe a half-filled form: reload once the open window is closed
+      onNeedReload() { const go = () => { if (document.querySelector('.modal')) setTimeout(go, 1000); else location.reload(); }; go(); },
     });
     // Check for a new version whenever the app comes back to the foreground (reopening an installed PWA).
     document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') reg?.update().catch(() => { /* */ }); });

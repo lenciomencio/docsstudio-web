@@ -1,6 +1,7 @@
 // Offline Pre-Share & Pre-AI Sensitive Data (PII) Check + Auto-Redaction.
 import { h, modal } from '../ui';
 import { t7 } from '../i18n7';
+import { loadFormsProfile } from '../core/forms';
 
 export type PiiKind = 'iban' | 'taxId' | 'email' | 'phone' | 'address';
 
@@ -175,4 +176,33 @@ export function confirmShareWithPiiCheck(
     actions.appendChild(h('button', { class: 'btn', 'data-testid': 'pii-clean-btn', onclick: () => { m.close(); cbs.onCleanShare!(); } }, t7('shareCleanTitle')));
   }
   actions.appendChild(h('button', { class: 'btn', 'data-testid': 'pii-continue-btn', onclick: () => { m.close(); cbs.onContinue(); } }, 'OK'));
+}
+
+
+/** Own profile values (name, street, birth date ...) that must not leave the device either. */
+function profileSecrets(): string[] {
+  try {
+    const p = loadFormsProfile(); // also works for the encrypted profile while the vault is unlocked
+    return [p.fullName, p.street, p.city, p.dob, p.taxId, p.iban].map(x => (x ?? '').trim()).filter(v => v.length >= 5);
+  } catch { return []; }
+}
+const PLZ_RE = /\b\d{5}\s+[A-ZÄÖÜ][a-zäöüß]{2,}(?:-[A-ZÄÖÜ][a-zäöüß]+)?/g;
+/** v7.1: redactPiiText plus postal addresses and the user's own profile data. Used before every online AI request. */
+export function redactForAi(text: string, secrets: string[] = profileSecrets()): RedactPiiResult & { other: number } {
+  let other = 0;
+  let src = text || '';
+  for (const s of [...secrets].sort((a, b) => b.length - a.length)) if (src.includes(s)) { other += src.split(s).length - 1; src = src.split(s).join('[PERSONAL]'); }
+  const r = redactPiiText(src);
+  let out = r.redacted;
+  for (const f of scanPii(out)) if (f.kind === 'address') { out = out.split(f.raw).join('[ADDRESS]'); other++; }
+  out = out.replace(PLZ_RE, () => { other++; return '[ADDRESS]'; });
+  return { ...r, redacted: out, count: r.count + other, other };
+}
+/** Masks personal data with numbered marks that survive a translation, so the values can be put back locally. */
+export function maskForRoundTrip(text: string, secrets: string[] = profileSecrets()): { masked: string; restore: (s: string) => string; count: number } {
+  const vals = [...secrets, ...scanPii(text).map(f => f.raw), ...(text.match(PLZ_RE) ?? [])].filter((v, i, a) => v && text.includes(v) && a.indexOf(v) === i).sort((a, b) => b.length - a.length);
+  let masked = text;
+  const used: string[] = [];
+  for (const v of vals) if (masked.includes(v)) { used.push(v); masked = masked.split(v).join('⟦' + used.length + '⟧'); }
+  return { masked, count: used.length, restore: s => s.replace(/⟦\s*(\d+)\s*⟧/g, (m, n) => used[Number(n) - 1] ?? m) };
 }

@@ -18,6 +18,7 @@ export interface CommandPaletteCallbacks {
   onBackup: () => void;
   onTrash: () => void;
   onRefreshHome?: () => void;
+  extra?: { id: string; label: string; keywords: string; run: () => void }[];
 }
 
 interface CmdItem {
@@ -45,6 +46,8 @@ export async function openCommandPalette(cbs: CommandPaletteCallbacks) {
     { id: 'cmd-backup', label: t7('backupTitle'), group: 'modules', keywords: 'backup export dsbackup', run: cbs.onBackup },
     { id: 'cmd-trash', label: t7('trashTitle'), group: 'modules', keywords: 'trash kanta papierkorb', run: cbs.onTrash },
   ];
+
+  items.push(...(cbs.extra ?? []).map(x => ({ ...x, group: 'modules' as const })));
 
   if (isVaultSessionUnlocked()) {
     items.push({

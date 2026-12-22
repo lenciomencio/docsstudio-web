@@ -18,7 +18,7 @@ test.describe('DocsStudio 6.0 — Full Mobile E2E Audit (390×844)', () => {
 
   test('1. Home v3.0 Hub renders all 6 modules + Smart Inbox & Fristen Dashboard', async ({ page }) => {
     await page.goto('/');
-    await expect(page.locator('.foot')).toContainText('3.0');
+    await expect(page.locator('.foot')).toContainText('4.1');
     await expect(page.getByTestId('v6-hub')).toBeVisible();
     await expect(page.getByTestId('home-smart-inbox')).toBeVisible();
     await expect(page.getByTestId('home-behoerden')).toBeVisible();
