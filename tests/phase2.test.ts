@@ -27,9 +27,9 @@ describe('Phase 2: AI Assistant (BYOK local-only storage & providers)', () => {
   });
 
   it('formats requests and parses responses for Gemini, Groq, and Grok/xAI', () => {
-    const gem = buildAiRequest('gemini', 'AIzaTest', 'gemini-2.5-flash', [{ role: 'user', content: 'Sažmi' }], 'Tekst dokumenta');
+    const gem = buildAiRequest('gemini', 'AIzaTest', 'gemini-3.5-flash-lite', [{ role: 'user', content: 'Sažmi' }], 'Tekst dokumenta');
     expect(gem.url).toContain('generativelanguage.googleapis.com');
-    expect(gem.url).toContain('gemini-2.5-flash');
+    expect(gem.url).toContain('gemini-3.5-flash-lite');
     expect(parseAiResponse('gemini', { candidates: [{ content: { parts: [{ text: 'Sažetak OK' }] } }] })).toBe('Sažetak OK');
 
     const groq = buildAiRequest('groq', 'gsk_test', 'llama-3.3-70b-versatile', [{ role: 'user', content: 'Prevedi' }]);

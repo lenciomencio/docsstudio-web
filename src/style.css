@@ -443,3 +443,13 @@ html.android .pdf-page .textLayer, html.android .pdf-page .textLayer :is(span, b
 .ai-head, .ai-quick, .ai-compose, .ai-status { flex-shrink: 0; }
 .ai-panel.settings-open > .ai-settings { flex: 1 1 auto; min-height: 0; max-height: none; overflow-y: auto; padding-bottom: 24px; border-bottom: 0; }
 .ai-panel.settings-open > .ai-quick, .ai-panel.settings-open > .ai-chat, .ai-panel.settings-open > .ai-status, .ai-panel.settings-open > .ai-compose { display: none; }
+
+/* v2.4: compact translate pill + clean AI markdown */
+.ai-lang-sel { max-width: 120px; text-overflow: ellipsis; }
+.ai-md-p, .ai-md-li { margin: 1px 0; }
+.ai-md-h { font-weight: 700; margin: 6px 0 2px; }
+.ai-md-h1, .ai-md-h2 { font-size: 16px; }
+.ai-md-gap { height: 6px; }
+.ai-md code { font-family: ui-monospace, monospace; font-size: 12.5px; background: var(--accent-soft); padding: 0 4px; border-radius: 4px; }
+.ai-md hr { border: 0; border-top: 1px solid var(--line); margin: 6px 0; }
+.ai-msg-assistant .ai-msg-text { white-space: normal; }

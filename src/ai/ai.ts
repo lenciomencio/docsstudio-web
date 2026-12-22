@@ -23,7 +23,7 @@ export const AI_PROVIDERS: Record<AiProviderId, AiProviderInfo> = {
     id: 'gemini',
     name: 'Google Gemini (besplatni tier)',
     badge: 'Gemini',
-    defaultModel: 'gemini-2.5-flash',
+    defaultModel: 'gemini-3.5-flash-lite',
     keyPlaceholder: 'AIza...',
     helpUrl: 'https://aistudio.google.com/apikey',
   },

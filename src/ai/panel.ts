@@ -1,4 +1,5 @@
 import { h, choose, toast } from '../ui';
+import { renderMarkdown } from './md';
 import {
   AI_PROVIDERS, AiMessage, AiProviderId,
   loadAiSettings, saveAiSettings, clearAiKey,
@@ -63,10 +64,25 @@ export function attachAiControls(root: HTMLElement, ctx: AiDocContext): { button
   const settingsBox = h('div', { class: 'ai-settings stack', style: { display: 'none' } });
   const chatBox = h('div', { class: 'ai-chat', 'data-testid': 'ai-chat' });
   const statusLine = h('div', { class: 'ai-status muted' });
-  const langSel = h('select', { class: 'ai-lang-sel', 'aria-label': 'Jezik prevoda' },
-    h('option', { value: 'srpski (ijekavica)' }, 'SR'),
-    h('option', { value: 'njemački (Deutsch)' }, 'DE'),
-    h('option', { value: 'engleski (English)' }, 'EN'),
+  const langSel = h('select', { class: 'ai-lang-sel', 'aria-label': 'Jezik prevoda', 'data-testid': 'ai-lang' },
+    h('option', { value: "srpski (ijekavica, latinica)" }, "SR · Srpski (latinica)"),
+    h('option', { value: "srpski (ćirilica)" }, "СР · Српски (ћирилица)"),
+    h('option', { value: "bosanski" }, "BS · Bosanski"),
+    h('option', { value: "hrvatski" }, "HR · Hrvatski"),
+    h('option', { value: "njemački (Deutsch)" }, "DE · Deutsch"),
+    h('option', { value: "engleski (English)" }, "EN · English"),
+    h('option', { value: "francuski (Français)" }, "FR · Français"),
+    h('option', { value: "španski (Español)" }, "ES · Español"),
+    h('option', { value: "italijanski (Italiano)" }, "IT · Italiano"),
+    h('option', { value: "turski (Türkçe)" }, "TR · Türkçe"),
+    h('option', { value: "arapski (العربية)" }, "AR · العربية"),
+    h('option', { value: "ruski (Русский)" }, "RU · Русский"),
+    h('option', { value: "poljski (Polski)" }, "PL · Polski"),
+    h('option', { value: "ukrajinski (Українська)" }, "UK · Українська"),
+    h('option', { value: "holandski (Nederlands)" }, "NL · Nederlands"),
+    h('option', { value: "portugalski (Português)" }, "PT · Português"),
+    h('option', { value: "slovenački (Slovenščina)" }, "SL · Slovenščina"),
+    h('option', { value: "albanski (Shqip)" }, "SQ · Shqip"),
   ) as HTMLSelectElement;
 
   const input = h('textarea', {
@@ -155,7 +171,7 @@ export function attachAiControls(root: HTMLElement, ctx: AiDocContext): { button
     chatBox.replaceChildren(
       ...messages.map(m => {
         const bubble = h('div', { class: 'ai-msg ai-msg-' + m.role },
-          h('div', { class: 'ai-msg-text' }, m.content),
+          h('div', { class: 'ai-msg-text' }, m.role === 'assistant' ? renderMarkdown(m.content) : m.content),
           m.role === 'assistant'
             ? h('div', { class: 'ai-msg-actions' },
                 h('button', { class: 'ai-mini-btn', onclick: async () => {
