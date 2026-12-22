@@ -122,7 +122,7 @@ export function attachAiControls(root: HTMLElement, ctx: AiDocContext): { button
       h('label', { class: 'field' }, h('span', {}, 'API ključ'), keyInput),
       testStatus,
       h('div', { class: 'row wrap' },
-        h('button', { class: 'btn primary', 'data-testid': 'ai-save-settings', onclick: () => { saveCurrent(); toast('AI podešavanja sačuvana ✓'); showSettings = false; settingsBox.style.display = 'none'; } }, 'Sačuvaj'),
+        h('button', { class: 'btn primary', 'data-testid': 'ai-save-settings', onclick: () => { saveCurrent(); toast('AI podešavanja sačuvana ✓'); setSettingsOpen(false); } }, 'Sačuvaj'),
         h('button', { class: 'btn', 'data-testid': 'ai-test-btn', onclick: async () => {
           const cur = saveCurrent();
           const key = cur.apiKeys[cur.provider] || '';
@@ -179,9 +179,7 @@ export function attachAiControls(root: HTMLElement, ctx: AiDocContext): { button
     const s = loadAiSettings();
     const key = s.apiKeys[s.provider] || '';
     if (!key) {
-      showSettings = true;
-      settingsBox.style.display = '';
-      renderSettings();
+      setSettingsOpen(true);
       toast('Unesi svoj besplatni Gemini / Groq ili xAI ključ u podešavanjima, ili koristi „Pošalji Grok Botu“.', 4000);
       return;
     }
@@ -226,9 +224,7 @@ export function attachAiControls(root: HTMLElement, ctx: AiDocContext): { button
       h('div', { class: 'row' },
         h('button', { class: 'icon-btn', title: 'Pošalji Grok Botu (besplatno)', onclick: () => triggerSendToGrokBot(ctx) }, '🤖'),
         h('button', { class: 'icon-btn', title: 'AI podešavanja (API ključ)', 'data-testid': 'ai-settings-btn', onclick: () => {
-          showSettings = !showSettings;
-          settingsBox.style.display = showSettings ? '' : 'none';
-          if (showSettings) renderSettings();
+          setSettingsOpen(!showSettings);
         } }, '⚙️'),
         h('button', { class: 'icon-btn', title: 'Zatvori AI panel', onclick: () => toggle(false) }, '✕'),
       ),
@@ -249,11 +245,17 @@ export function attachAiControls(root: HTMLElement, ctx: AiDocContext): { button
     if (open) {
       const s = loadAiSettings();
       if (!s.apiKeys[s.provider]) {
-        showSettings = true;
-        settingsBox.style.display = '';
-        renderSettings();
+        setSettingsOpen(true);
       }
     }
+  }
+
+  /** Settings mode takes the whole panel body: chat, quick actions, status and compose are hidden until closed. */
+  function setSettingsOpen(flag: boolean) {
+    showSettings = flag;
+    settingsBox.style.display = flag ? '' : 'none';
+    panel.classList.toggle('settings-open', flag);
+    if (flag) renderSettings();
   }
 
   const grokBtn = h('button', {

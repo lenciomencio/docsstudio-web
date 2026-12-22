@@ -30,7 +30,7 @@ export const TYPE_INFO: Record<DocType, { label: string; icon: string; color: st
 };
 
 const app = document.getElementById('app')!;
-export const APP_VERSION = '2.2';
+export const APP_VERSION = '2.3';
 
 function langSwitch() {
   const sel = h('select', { class: 'lang-select', 'data-testid': 'lang-select', 'aria-label': t('language') },
