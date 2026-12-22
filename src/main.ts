@@ -500,7 +500,7 @@ async function androidBoot() {
     if (await getMeta(launch.id)) { location.hash = '#/edit/' + launch.id; return; }
     toast(t('fileNotFound')); setTimeout(() => bridge!.close(), 1500); return;
   }
-  if (launch.mode === 'new' && (launch.type === 'xlsx' || launch.type === 'pptx')) { await newOf(launch.type); return; }
+  if (launch.mode === 'new' && (launch.type === 'xlsx' || launch.type === 'pptx' || launch.type === 'pdf')) { await newOf(launch.type); return; }
   if (launch.mode === 'open') {
     if (launch.ext === 'pdf' && launch.streamUrl) {
       await openStreamPdf(launch.name || 'document', String(launch.streamUrl), typeof launch.size === 'number' ? launch.size : undefined);
