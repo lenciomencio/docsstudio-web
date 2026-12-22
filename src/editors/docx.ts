@@ -4,6 +4,12 @@ import { h, debounce, pickFile, readAsDataURL, loadImageScaled, loadImg, toast }
 import { topbar, tb } from './common';
 import { exportFile, safeName, MIME } from '../share';
 import { attachAiControls } from '../ai/panel';
+import { openReadAloudBar } from '../core/tts';
+import { openDeadlinesModal } from '../utils/deadlines';
+import { openGiroCodeModal } from '../utils/girocode';
+import { confirmShareWithPiiCheck } from '../utils/piiCheck';
+import { indexDocument } from '../utils/searchIndex';
+import { openVersionHistoryModal } from '../utils/versions';
 import type { EditorApi } from '../main';
 import type { Block, Run, Align } from '../core/docmodel';
 import { dataUrlBytes } from '../core/pdfops';
@@ -196,7 +202,11 @@ export function mount(root: HTMLElement, state: { html: string }, api: EditorApi
     const picked = sel && page.contains(sel.anchorNode) ? sel.toString() : '';
     const text = picked.trim() ? picked : page.innerText;
     if (!text.trim()) return;
-    if (!canSpeak() || !speak(text, guessLang(text, getLang()))) toast(t('noVoice'), 4000);
+    openReadAloudBar(root, async () => {
+      const s2 = getSelection();
+      const p2 = s2 && page.contains(s2.anchorNode) ? s2.toString() : '';
+      return p2.trim() ? p2 : page.innerText;
+    }, getLang());
   }
   onSpeakingChange(on => { readBtn.textContent = on ? '⏹' : '🔊'; readBtn.title = on ? t('stopReading') : t('readAloud'); readBtn.classList.toggle('on', on); });
 
@@ -376,12 +386,12 @@ export function mount(root: HTMLElement, state: { html: string }, api: EditorApi
     if (!fmt) return;
     const ext = fmt.startsWith('pdf') ? 'pdf' : 'docx';
     const isClean = fmt.endsWith('-clean');
-    exportFile(api.meta.name + (isClean ? '-cisto' : ''), ext, async () => {
+    const runDocxExport = (cleanMode: boolean) => exportFile(api.meta.name + (cleanMode ? '-cisto' : ''), ext, async () => {
       const blocks = await domToBlocks(page);
       const m = await import('../core/docmodel');
       if (ext === 'docx') {
         const raw = await m.blocksToDocx(blocks, api.meta.name);
-        if (isClean) {
+        if (cleanMode) {
           const { stripDocxMetadata } = await import('../core/cleanmeta');
           toast('Metapodaci uklonjeni ✓', 3000);
           return stripDocxMetadata(raw);
@@ -390,12 +400,16 @@ export function mount(root: HTMLElement, state: { html: string }, api: EditorApi
       }
       const { loadFonts } = await import('../fonts');
       const rawPdf = await m.blocksToPdf(blocks, await loadFonts());
-      if (isClean) {
+      if (cleanMode) {
         const { stripPdfMetadata } = await import('../core/cleanmeta');
         toast('Metapodaci uklonjeni ✓', 3000);
         return stripPdfMetadata(rawPdf);
       }
       return rawPdf;
+    });
+    confirmShareWithPiiCheck(page.innerText || '', {
+      onCleanShare: () => runDocxExport(true),
+      onContinue: () => runDocxExport(isClean),
     });
   } }, t('saveExport'));
   const aiCtrl = attachAiControls(root, {
@@ -417,7 +431,26 @@ export function mount(root: HTMLElement, state: { html: string }, api: EditorApi
       save();
     },
   });
-  root.append(topbar(api, [...aiCtrl.buttons, exportBtn]), toolbar, findBar, h('div', { class: 'doc-scroll' }, page), status);
+  const deadlinesBtn = h('button', { class: 'btn ai-top-btn', title: 'Rokovi → Kalendar (.ics)', 'data-testid': 'docx-deadlines-btn', onclick: () => openDeadlinesModal(api.meta.name, page.innerText || '') }, '📅 Rokovi');
+  const giroBtn = h('button', { class: 'btn ai-top-btn', title: 'Dodaj GiroCode QR na fakturu', 'data-testid': 'docx-girocode-btn', onclick: () => openGiroCodeModal({}, (dataUrl, data) => {
+    const fig = document.createElement('p');
+    const img = document.createElement('img');
+    img.src = dataUrl;
+    img.alt = 'GiroCode SEPA QR';
+    img.style.width = '140px';
+    img.style.height = '140px';
+    const cap = document.createElement('span');
+    cap.textContent = ' GiroCode SEPA QR (' + data.name + (data.amount ? ' · ' + data.amount + ' EUR' : '') + ')';
+    fig.append(img, document.createElement('br'), cap);
+    page.appendChild(fig);
+    save();
+    toast('GiroCode QR ubačen u dokument ✓', 2400);
+  }) }, '💳 GiroCode');
+  const verBtn = h('button', { class: 'btn ai-top-btn', title: 'Historija verzija', 'data-testid': 'docx-versions-btn', onclick: () => openVersionHistoryModal(api.meta.id, async (v) => {
+    const prev = v.data as any;
+    if (typeof prev?.html === 'string') { page.innerHTML = prev.html; save(); }
+  }) }, '🕒 Verzije');
+  root.append(topbar(api, [...aiCtrl.buttons, deadlinesBtn, giroBtn, verBtn, exportBtn]), toolbar, findBar, h('div', { class: 'doc-scroll' }, page), status);
   status.textContent = t('wordsAuto', { n: wordCount() });
   if (!state.html || state.html.length < 80) setTimeout(() => { page.focus(); }, 100);
   void toast;

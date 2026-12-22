@@ -3,6 +3,7 @@ import type { EditorApi } from '../main';
 import { t, LANGS, isLang, getLang, setLang } from '../i18n';
 import { syncChip } from '../sync/ui';
 import { listRecent } from '../store';
+import { searchDocuments } from '../utils/searchIndex';
 
 const recentSessionIds: string[] = [];
 export function recordOpenDoc(id: string) {
@@ -28,11 +29,14 @@ async function pickOtherDoc(currentId: string, title: string): Promise<string | 
   // Put previously opened session doc first
   const prevId = recentSessionIds.find(id => id !== currentId);
   const ordered = prevId ? [...all.filter(m => m.id === prevId), ...all.filter(m => m.id !== prevId)] : all;
-  return choose(title, ordered.slice(0, 12).map(m => ({
-    value: m.id,
-    label: (m.id === prevId ? '⚡ ' : '') + m.name,
-    hint: m.type.toUpperCase(),
-  })));
+  return choose(title, [
+    { value: '__search__', label: '🔍 Pretraži sve dokumente po sadržaju (OCR)', hint: 'Offline pretraga' },
+    ...ordered.slice(0, 12).map(m => ({
+      value: m.id,
+      label: (m.id === prevId ? '⚡ ' : '') + m.name,
+      hint: m.type.toUpperCase(),
+    })),
+  ]);
 }
 
 export function topbar(api: EditorApi, actions: HTMLElement[]) {
@@ -56,6 +60,17 @@ export function topbar(api: EditorApi, actions: HTMLElement[]) {
         if (all.some(m => m.id === prevId)) { location.hash = '#/edit/' + encodeURIComponent(prevId); return; }
       }
       const picked = await pickOtherDoc(api.meta.id, '⇄ Prebaci na dokument');
+      if (picked === '__search__') {
+        const { ask } = await import('../ui');
+        const q = await ask('🔍 Pretraži sve dokumente (sadržaj + OCR)', { placeholder: 'npr. MONTANA, Kündigungsfrist…' });
+        if (q) {
+          const hits = await searchDocuments(q);
+          if (!hits.length) { toast('Nema pogodaka za: ' + q, 2500); return; }
+          const pickHit = await choose('🔍 Rezultati za „' + q + '“', hits.map(ht => ({ value: ht.id, label: ht.title, hint: ht.snippet })));
+          if (pickHit) location.hash = '#/edit/' + encodeURIComponent(pickHit);
+        }
+        return;
+      }
       if (picked) location.hash = '#/edit/' + encodeURIComponent(picked);
     },
   }, '⇄') : null;

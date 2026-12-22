@@ -17,6 +17,8 @@ export interface AndroidBridge {
   shareText?(text: string): void;
   /** v4.5+: read aloud with Android TextToSpeech; parts = JSON array of strings; calls window.__dsTtsDone(id) when finished */
   speak?(parts: string, lang: string, id: string): void;
+  /** v5.4+: read aloud with speech rate (0.75..1.5) across all 21+ languages */
+  speakWithRate?(parts: string, lang: string, id: string, rate: number): void;
   stopSpeaking?(): void;
   /** v4.6+: Google Drive sync. true once the Android OAuth client is set up (res/values/google_sync.xml). */
   googleAuthAvailable?(): boolean;
@@ -24,6 +26,10 @@ export interface AndroidBridge {
   googleAuth?(interactive: boolean, id: string): void;
   /** Forget a token in Play services (sign-out / rejected account). */
   googleClearToken?(token: string): void;
+  /** v5.4+: Opt-in local Wi-Fi transfer server (PIN-protected, LAN-only) */
+  startWifiTransfer?(): string;
+  stopWifiTransfer?(): void;
+  getWifiTransferStatus?(): string;
 }
 
 export const bridge: AndroidBridge | undefined = typeof window !== 'undefined' ? (window as any).DocsAndroid : undefined;

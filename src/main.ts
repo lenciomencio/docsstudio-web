@@ -1,7 +1,9 @@
 import './style.css';
 import { h, toast, confirmBox, pickFile, ask, fmtSize, closeTopOverlay, closeAllOverlays } from './ui';
 import { LANGS, isLang, t, getLang, setLang, onLangChange, locale, Lang } from './i18n';
-import { listRecent, getMeta, getData, saveDoc, deleteDoc, newId, Meta, DocType, renameDoc, requestPersistence, cloudAll } from './store';
+import { listRecent, getMeta, getData, saveDoc, putDoc, deleteDoc, newId, Meta, DocType, renameDoc, requestPersistence, cloudAll } from './store';
+import { searchDocuments, removeFromSearchIndex, indexDocument } from './utils/searchIndex';
+import { recordVersion, moveToTrash, openTrashModal } from './utils/versions';
 import { bridge, base64ToBytes } from './android';
 import { initSync, scheduleSync, ensureLocal } from './sync';
 import { syncChip, finishRedirectSignIn } from './sync/ui';
@@ -30,7 +32,7 @@ export const TYPE_INFO: Record<DocType, { label: string; icon: string; color: st
 };
 
 const app = document.getElementById('app')!;
-export const APP_VERSION = '2.4';
+export const APP_VERSION = '2.5';
 
 function langSwitch() {
   const sel = h('select', { class: 'lang-select', 'data-testid': 'lang-select', 'aria-label': t('language') },
@@ -45,6 +47,7 @@ function badge(t: DocType) { const i = TYPE_INFO[t]; return h('span', { class: '
 export async function createDoc(type: DocType, name: string, state: unknown) {
   const meta: Meta = { id: newId(), name, type, updated: Date.now() };
   await saveDoc(meta, state);
+  void indexDocument({ id: meta.id, title: meta.name, type: meta.type, text: typeof (state as any)?.html === 'string' ? (state as any).html.replace(/<[^>]+>/g, ' ') : '' }).catch(() => undefined);
   bridge?.onSaved(meta.id, meta.name, meta.type);
   scheduleSync();
   location.hash = '#/edit/' + meta.id;
@@ -103,6 +106,14 @@ export async function importFile(file: File) {
       const { pptxToPres } = await import('./core/pptmodel');
       return createDoc('pptx', name, await pptxToPres(buf));
     }
+    if (ext === 'xml' || file.type === 'application/xml' || file.type === 'text/xml') {
+      const xmlText = new TextDecoder('utf-8', { fatal: false }).decode(buf);
+      const { parseEInvoiceXml, openEInvoiceModal } = await import('./utils/einvoice');
+      const inv = await parseEInvoiceXml(xmlText, false);
+      if (inv) { openEInvoiceModal(inv, file.name); return; }
+      toast('XML fajl nije prepoznat kao XRechnung / ZUGFeRD e-račun.', 3500);
+      return;
+    }
     if (ext === 'doc' || ext === 'ppt') toast(t('oldFormat', { ext }), 4000);
     else toast(t('unsupportedType', { ext }), 3500);
   } catch (e) {
@@ -115,7 +126,7 @@ async function home() {
   document.title = 'DocsStudio';
   const list = h('div', { class: 'recent-list' }, h('p', { class: 'muted' }, t('loading')));
   const openBtn = h('button', { class: 'btn primary big', 'data-testid': 'open-file', onclick: async () => {
-    const files = await pickFile('.pdf,.docx,.xlsx,.xls,.csv,.ods,.pptx,application/pdf,image/*', true);
+    const files = await pickFile('.pdf,.docx,.xlsx,.xls,.csv,.ods,.pptx,.xml,application/pdf,application/xml,text/xml,image/*', true);
     if (files.length) await importFiles(files);
   } }, t('openFile'));
   const openPdfBytesDoc = async (bytes: Uint8Array, name: string) => {
@@ -144,13 +155,98 @@ async function home() {
   const vault = loadVault();
   const vaultUnlocked = isVaultSessionUnlocked();
   const vaultBtn = h('button', { class: 'btn big scan-btn', 'data-testid': 'home-vault', onclick: () => openVaultModal(() => home()) },
-    !vault ? '🔒 Sef (PIN zaštita)' : vaultUnlocked ? '🔓 Sef otključan' : '🔒 Otključaj Sef');
+    !vault ? '🔒 Sef (AES PIN)' : vaultUnlocked ? '🔓 Sef otključan' : '🔒 Otključaj Sef');
+  const giroBtn = h('button', { class: 'btn big scan-btn', 'data-testid': 'home-girocode', onclick: async () => {
+    const { openGiroCodeModal } = await import('./utils/girocode');
+    openGiroCodeModal();
+  } }, '💳 GiroCode QR');
+  const trashBtn = h('button', { class: 'btn big scan-btn', 'data-testid': 'home-trash', onclick: () => openTrashModal(async (it) => {
+    await putDoc(it.meta, it.data);
+    bridge?.onSaved(it.meta.id, it.meta.name, it.meta.type);
+    scheduleSync();
+  }, () => home()) }, '🗑️ Kanta za smeće');
+  const backupBtn = h('button', { class: 'btn big scan-btn', 'data-testid': 'home-backup', onclick: async () => {
+    const { openBackupModal } = await import('./utils/backup');
+    openBackupModal(() => home());
+  } }, '💾 Šifrovana kopija');
+  const wifiBtn = bridge?.startWifiTransfer ? h('button', { class: 'btn big scan-btn', 'data-testid': 'home-wifi', onclick: async () => {
+    const { modal } = await import('./ui');
+    const QRCode = (await import('qrcode')).default;
+    const statusBox = h('div', { class: 'stack' });
+    const m = modal('📡 Wi-Fi prenos (telefon ↔ računar)', statusBox);
+    const renderWifi = async () => {
+      try {
+        const raw = bridge!.startWifiTransfer!();
+        const info = JSON.parse(raw || '{}');
+        if (!info.running || !info.url) {
+          statusBox.replaceChildren(h('p', { class: 'error' }, info.error || 'Poveži telefon i računar na istu Wi-Fi mrežu i pokušaj ponovo.'));
+          return;
+        }
+        const qrUrl = await QRCode.toDataURL(info.url, { width: 220, margin: 2 });
+        statusBox.replaceChildren(
+          h('p', { class: 'ai-privacy' }, '🔒 Radi samo na tvojoj lokalnoj Wi-Fi mreži (bez interneta), zaštićeno jednokratnim 6-cifrenim PIN-om.'),
+          h('div', { style: { display: 'flex', justifyContent: 'center' } }, h('img', { src: qrUrl, alt: 'Wi-Fi QR', style: { width: '180px', height: '180px', borderRadius: '8px', background: '#fff', padding: '6px' } })),
+          h('div', { class: 'einvoice-grid' },
+            h('div', { class: 'einvoice-row' }, h('span', { class: 'muted' }, 'Adresa u pregledniku'), h('strong', {}, info.url)),
+            h('div', { class: 'einvoice-row' }, h('span', { class: 'muted' }, '6-cifreni PIN'), h('strong', { style: { fontSize: '18px', letterSpacing: '2px' } }, info.pin)),
+          ),
+          h('div', { class: 'row end' },
+            h('button', { class: 'btn danger', onclick: () => { bridge?.stopWifiTransfer?.(); toast('Wi-Fi server zaustavljen.'); m.close(); } }, '⏹ Zaustavi Wi-Fi prenos'),
+          ),
+        );
+      } catch (e) {
+        statusBox.replaceChildren(h('p', { class: 'error' }, 'Greška: ' + (e as Error).message));
+      }
+    };
+    await renderWifi();
+  } }, '📡 Wi-Fi prenos') : null;
+
+  const globalSearchInput = h('input', {
+    class: 'recent-filter global-search',
+    type: 'search',
+    placeholder: '🔍 Pretraži sadržaj svih dokumenata (uključujući OCR)…',
+    'aria-label': 'Pretraga svih dokumenata po sadržaju',
+    'data-testid': 'global-search',
+  }) as HTMLInputElement;
+  const globalSearchResults = h('div', { class: 'search-results', 'data-testid': 'global-search-results', style: { display: 'none' } });
+  let searchTimer: number | undefined;
+  globalSearchInput.oninput = () => {
+    clearTimeout(searchTimer);
+    const q = globalSearchInput.value.trim();
+    if (!q) { globalSearchResults.style.display = 'none'; globalSearchResults.replaceChildren(); return; }
+    searchTimer = window.setTimeout(async () => {
+      const hits = await searchDocuments(q);
+      const vNow = loadVault();
+      const unlockedNow = isVaultSessionUnlocked();
+      const allowed = hits.filter(hit => !(vNow && !unlockedNow && isDocLocked(hit.id)));
+      globalSearchResults.style.display = '';
+      if (!allowed.length) {
+        globalSearchResults.replaceChildren(h('p', { class: 'muted', style: { margin: '6px 0' } }, 'Nema pogodaka u indeksiranom sadržaju dokumenata.'));
+        return;
+      }
+      globalSearchResults.replaceChildren(
+        ...allowed.map(hit => h('button', {
+          class: 'recent recent-open search-hit',
+          'data-testid': 'search-hit',
+          onclick: () => { location.hash = '#/edit/' + encodeURIComponent(hit.id); },
+        },
+          badge((hit.type as DocType) || 'pdf'),
+          h('span', { class: 'recent-text' },
+            h('strong', {}, hit.title + (hit.page ? ' (str. ' + hit.page + ')' : '')),
+            h('small', { class: 'muted' }, hit.snippet),
+          ),
+        )),
+      );
+    }, 150);
+  };
   const filter = h('input', { class: 'recent-filter', type: 'search', placeholder: t('filterFiles'), 'aria-label': t('filterFiles'), 'data-testid': 'recent-filter', style: { display: 'none' } }) as HTMLInputElement;
   const isIos = /iPhone|iPad|iPod/.test(navigator.userAgent);
   const standalone = matchMedia('(display-mode: standalone)').matches || (navigator as any).standalone;
   const page = h('div', { class: 'home' },
     h('header', { class: 'home-head' }, h('div', { class: 'logo' }, h('img', { class: 'logo-img', src: './icons/icon-192.png', alt: 'DocsStudio' })), h('div', {}, h('h1', {}, 'DocsStudio'), h('p', { class: 'muted' }, t('tagline'))), syncChip(), langSwitch()),
-    h('div', { class: 'home-actions' }, openBtn, scanBtn, pdfToolsBtn, diffBtn, vaultBtn),
+    h('div', { class: 'home-actions' }, openBtn, scanBtn, pdfToolsBtn, diffBtn, vaultBtn, giroBtn, trashBtn, backupBtn, wifiBtn),
+    globalSearchInput,
+    globalSearchResults,
     h('h2', { class: 'section' }, t('newDocument')),
     h('div', { class: 'new-grid' },
       (['docx', 'xlsx', 'pptx', 'pdf'] as DocType[]).map(ty => h('button', { class: 'new-card', 'data-testid': 'new-' + ty, onclick: () => newOf(ty) }, badge(ty),
@@ -168,7 +264,7 @@ async function home() {
     filter,
     list,
     isIos && !standalone ? h('div', { class: 'hint' }, h('strong', {}, t('installHintTitle')), t('installHint1'), h('b', {}, t('installHintShare')), t('installHint2'), h('b', {}, t('installHintAdd')), t('installHint3')) : null,
-    h('p', { class: 'foot muted' }, t('footer', { v: APP_VERSION })));
+    h('p', { class: 'foot muted' }, t('footer', { v: APP_VERSION }) + ' · Offline na uređaju (AI sa API ključem i Google Drive sinhronizacija koriste internet).'));
   page.addEventListener('dragover', e => { e.preventDefault(); page.classList.add('drop-active'); });
   page.addEventListener('dragleave', e => { if (e.target === page) page.classList.remove('drop-active'); });
   page.addEventListener('drop', async e => {
@@ -233,7 +329,7 @@ async function home() {
           }
         } }, '🏷️'),
         h('button', { class: 'icon-btn', 'aria-label': t('rename'), onclick: async () => { const n = await ask(t('rename'), { value: m.name }); if (n) { await renameDoc(m.id, n.trim()); home(); } } }, '✎'),
-        h('button', { class: 'icon-btn', 'aria-label': t('delete'), onclick: async () => { if (await confirmBox(t('deleteFileTitle'), t('deleteFileText', { name: m.name }))) { await deleteDoc(m.id); scheduleSync(); home(); } } }, '🗑')));
+        h('button', { class: 'icon-btn', 'aria-label': t('delete'), onclick: async () => { if (await confirmBox(t('deleteFileTitle'), t('deleteFileText', { name: m.name }))) { const prevData = await getData(m.id); await moveToTrash(m, prevData); await deleteDoc(m.id); await removeFromSearchIndex(m.id); scheduleSync(); toast('Premješteno u Kantu za smeće (30 dana) 🗑️', 2500); home(); } } }, '🗑')));
     }
 
     if (!nodes.length) nodes.push(h('p', { class: 'muted empty' }, t('noFiles')));
@@ -300,7 +396,7 @@ async function openEditor(id: string) {
   app.replaceChildren(root);
   const api: EditorApi = {
     meta,
-    persist: (s) => (saving = saving.then(async () => { try { await saveDoc(meta, s); bridge?.onSaved(meta.id, meta.name, meta.type); scheduleSync(); } catch (e) { console.error(e); toast(t('saveFailed', { msg: (e as Error).message })); } })),
+    persist: (s) => (saving = saving.then(async () => { try { await saveDoc(meta, s); await recordVersion(meta, s).catch(() => undefined); bridge?.onSaved(meta.id, meta.name, meta.type); scheduleSync(); } catch (e) { console.error(e); toast(t('saveFailed', { msg: (e as Error).message })); } })),
     rename: (n) => (saving = saving.then(async () => { meta.name = n; document.title = n + ' · DocsStudio'; await renameDoc(meta.id, n); meta.updated = Date.now(); bridge?.onSaved(meta.id, n, meta.type); scheduleSync(); })),
     back: () => { location.hash = '#/'; },
   };
@@ -347,7 +443,7 @@ async function androidBoot() {
     const bytes = base64ToBytes(bridge.readLaunchFile());
     const file = new File([bytes as BlobPart], (launch.name || 'file') + '.' + (launch.ext || 'xlsx'));
     await importFile(file);
-    if (!/^#\/edit\//.test(location.hash)) setTimeout(() => bridge!.close(), 2500);
+    if (!/^#\/edit\//.test(location.hash) && !document.querySelector('body > .backdrop')) setTimeout(() => bridge!.close(), 2500);
     return;
   }
   bridge.close();

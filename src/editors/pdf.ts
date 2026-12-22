@@ -7,6 +7,14 @@ import { topbar } from './common';
 import { exportFile, safeName } from '../share';
 import { attachAiControls } from '../ai/panel';
 import { openInstantFormsModal } from '../core/forms';
+import { openReadAloudBar } from '../core/tts';
+import { openDeadlinesModal } from '../utils/deadlines';
+import { extractZugferdFromPdf, openEInvoiceModal } from '../utils/einvoice';
+import { openGiroCodeModal } from '../utils/girocode';
+import { openPdfAutofillModal } from '../utils/pdfAutofill';
+import { confirmShareWithPiiCheck } from '../utils/piiCheck';
+import { indexDocument } from '../utils/searchIndex';
+import { openVersionHistoryModal } from '../utils/versions';
 import type { EditorApi } from '../main';
 import { Annot, PageRef, rotateAnnots, listFields, FieldInfo, savePdf, arrowHead, NOTE_SIZE } from '../core/pdfops';
 import { newId, kvGet, kvSet } from '../store';
@@ -127,7 +135,25 @@ export function mount(root: HTMLElement, state: State, api: EditorApi) {
     readBtn,
     h('button', { class: 'vb-btn vb-text', title: tr('copyPageNow'), 'aria-label': tr('copyPageNow'), 'data-testid': 'copy-page-now', onclick: () => copyCurrentPage() }, '📄 ', tr('copyPageNow')),
     h('button', { class: 'vb-btn vb-text', title: tr('shareText'), 'aria-label': tr('shareText'), 'data-testid': 'share-text-btn', onclick: () => shareTextDialog() }, '📤 ', tr('shareText')),
-    h('button', { class: 'vb-btn vb-text', title: 'Brzo popunjavanje obrazaca (Instant Forms)', 'aria-label': 'Obrasci', 'data-testid': 'instant-forms-btn', onclick: () => openInstantFormsModal({ onStampText: (txt, sz) => placeQuickText(txt, sz), onOpenSignature: () => openSignature() }) }, '📋 Obrasci'),
+    h('button', { class: 'vb-btn vb-text', title: 'Brzo popunjavanje obrazaca (Instant Forms + AcroForm)', 'aria-label': 'Obrasci', 'data-testid': 'instant-forms-btn', onclick: () => openInstantFormsModal({
+      onStampText: (txt, sz) => placeQuickText(txt, sz),
+      onOpenSignature: () => openSignature(),
+      onAutoFillPdfForm: state.srcs?.[0] ? async () => {
+        await openPdfAutofillModal(state.srcs[0], async (newBytes) => { await replaceDoc(newBytes); });
+      } : undefined,
+    }) }, '📋 Obrasci'),
+    h('button', { class: 'vb-btn vb-text', title: 'Rokovi iz pisma → Kalendar (.ics)', 'data-testid': 'pdf-deadlines-btn', onclick: async () => {
+      const txt = await pageText(currentPage());
+      openDeadlinesModal(api.meta.name, txt);
+    } }, '📅 Rokovi'),
+    h('button', { class: 'vb-btn vb-text', title: 'GiroCode SEPA QR (kreiraj ili skeniraj)', 'data-testid': 'pdf-girocode-btn', onclick: () => openGiroCodeModal() }, '💳 GiroCode'),
+    !api.meta.id.startsWith('stream-') ? h('button', { class: 'vb-btn vb-text', title: 'Historija verzija', 'data-testid': 'pdf-versions-btn', onclick: () => openVersionHistoryModal(api.meta.id, async (v) => {
+      const prev = v.data as any;
+      if (prev?.srcs && prev?.pages) {
+        state.srcs = prev.srcs; state.pages = prev.pages; state.annots = prev.annots || {};
+        await loadDocs(); await layout(); save();
+      }
+    }) }, '🕒 Verzije') : null,
   );
   const searchBar = h('div', { class: 'searchbar', style: { display: 'none' }, 'data-testid': 'search-bar' });
   const selBar = h('div', { class: 'sel-bar', 'data-testid': 'sel-bar', style: { display: 'none' } });
@@ -1307,7 +1333,10 @@ export function mount(root: HTMLElement, state: State, api: EditorApi) {
   // ---------- read aloud (device voices) ----------
   function readText(text: string) {
     if (!text.trim()) { offerOcr(); return; }
-    if (!canSpeak() || !speak(text, guessLang(text, getLang()))) toast(tr('noVoice'), 4000);
+    openReadAloudBar(root, async () => {
+      const sel2 = window.getSelection()?.toString().trim();
+      return sel2 || (await pageText(currentPage()));
+    }, getLang());
   }
   async function toggleReadAloud() {
     if (isSpeaking()) { stopSpeaking(); return; }
@@ -1494,7 +1523,15 @@ export function mount(root: HTMLElement, state: State, api: EditorApi) {
       if (!(await confirmBox(tr('applyRedactions'), tr('applyRedactionsBeforeExport', { n: pendingRedactions() }), tr('applyRedactions')))) return;
       if (!(await applyRedactions(ctx))) return;
     }
-    exportFile(api.meta.name, 'pdf', () => bakeAll());
+    const curTxt = await pageText(currentPage()).catch(() => '');
+    confirmShareWithPiiCheck(curTxt, {
+      onRedact: () => { setTool('redact'); toast('Alat za zacrnjivanje aktivan — označi osjetljive podatke.', 2600); },
+      onCleanShare: () => exportFile(api.meta.name + '-cisto', 'pdf', async () => {
+        const { stripPdfMetadata } = await import('../core/cleanmeta');
+        return stripPdfMetadata(await bakeAll());
+      }),
+      onContinue: () => exportFile(api.meta.name, 'pdf', () => bakeAll()),
+    });
   }
 
   const onResize = debounce(() => layout(), 250);
@@ -1506,6 +1543,30 @@ export function mount(root: HTMLElement, state: State, api: EditorApi) {
       await layout();
       await refreshFields();
       if (fields.length) toast(tr('hasForm'), 3000);
+      // Offline ZUGFeRD / Factur-X E-Invoice detection (skip large streamed PDFs)
+      if (state.srcs?.[0] && state.srcs[0].byteLength < 15_000_000) {
+        extractZugferdFromPdf(state.srcs[0]).then(inv => {
+          if (!inv) return;
+          const banner = h('div', { class: 'einvoice-banner', 'data-testid': 'zugferd-banner' },
+            h('span', {}, '🧾 Detektovan e-račun (' + inv.standard + '): ' + inv.seller.name + (inv.grossAmount ? ' · ' + inv.grossAmount + ' ' + inv.currency : '')),
+            h('button', { class: 'btn primary', onclick: () => openEInvoiceModal(inv, api.meta.name) }, 'Prikaži e-račun'),
+          );
+          scroll.before(banner);
+        }).catch(() => undefined);
+      }
+      // Index first few pages for offline full-text search (skip huge streamed PDFs)
+      if (!api.meta.id.startsWith('stream-')) {
+        (async () => {
+          const pagesMap: Record<number, string> = {};
+          const parts: string[] = [];
+          const maxP = Math.min(state.pages.length, 15);
+          for (let i = 0; i < maxP; i++) {
+            const pt = (await pageText(i).catch(() => '')).trim();
+            if (pt) { pagesMap[i + 1] = pt; parts.push(pt); }
+          }
+          await indexDocument({ id: api.meta.id, title: api.meta.name, type: 'pdf', text: parts.join('\n'), pages: pagesMap });
+        })().catch(() => undefined);
+      }
     } catch (e) {
       console.error(e);
       scroll.replaceChildren(h('p', { class: 'error', style: { padding: '20px' } }, tr('pdfCannotShow', { msg: (e as Error).message })));
