@@ -4,7 +4,8 @@ import workerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
 import { h, s, debounce, modal, ask, toast, pickFile, confirmBox, choose, readAsDataURL, loadImageScaled, registerReader, unregisterReader, closeAllOverlays } from '../ui';
 import { bridge } from '../android';
 import { topbar } from './common';
-import { exportFile } from '../share';
+import { exportFile, safeName } from '../share';
+import { attachAiControls } from '../ai/panel';
 import type { EditorApi } from '../main';
 import { Annot, PageRef, rotateAnnots, listFields, FieldInfo, savePdf, arrowHead, NOTE_SIZE } from '../core/pdfops';
 import { newId, kvGet, kvSet } from '../store';
@@ -129,7 +130,36 @@ export function mount(root: HTMLElement, state: State, api: EditorApi) {
   const searchBar = h('div', { class: 'searchbar', style: { display: 'none' }, 'data-testid': 'search-bar' });
   const selBar = h('div', { class: 'sel-bar', 'data-testid': 'sel-bar', style: { display: 'none' } });
   const annotBar = h('div', { class: 'sel-bar annot-bar', 'data-testid': 'annot-bar', style: { display: 'none' } });
-  root.append(topbar(api, [formBtn, pagesBtn, toolsBtn, exportBtn]), viewbar, searchBar, banner, scroll, bottom);
+  const aiCtrl = attachAiControls(root, {
+    title: () => api.meta.name,
+    getSelectedOrCurrentText: async () => {
+      const sel = window.getSelection()?.toString().trim();
+      if (sel) return sel;
+      return await pageText(currentPage());
+    },
+    getDocumentText: async () => {
+      const parts: string[] = [];
+      let total = 0;
+      const cur = currentPage();
+      const order: number[] = [];
+      for (let i = cur; i < state.pages.length && order.length < 15; i++) order.push(i);
+      for (let i = 0; i < cur && order.length < 15; i++) order.push(i);
+      for (const idx of order) {
+        const txt = (await pageText(idx)).trim();
+        if (!txt) continue;
+        parts.push('[Strana ' + (idx + 1) + ']\n' + txt);
+        total += txt.length;
+        if (total >= 18_000) break;
+      }
+      return parts.join('\n\n');
+    },
+    getDocumentFile: async () => ({
+      filename: safeName(api.meta.name, 'pdf'),
+      mime: 'application/pdf',
+      bytes: await bakeAll(),
+    }),
+  });
+  root.append(topbar(api, [...aiCtrl.buttons, formBtn, pagesBtn, toolsBtn, exportBtn]), viewbar, searchBar, banner, scroll, bottom);
   document.body.append(selBar, annotBar);
 
   interface PageView { ref: PRef; el: HTMLElement; canvas: HTMLCanvasElement; svg: SVGSVGElement; text: HTMLElement; hl: HTMLElement; links: HTMLElement; dw: number; dh: number; rendered: number; textRendered: number; done?: Promise<void>; task?: pdfjs.RenderTask; textTask?: pdfjs.TextLayer }
@@ -1471,7 +1501,7 @@ export function mount(root: HTMLElement, state: State, api: EditorApi) {
     }
   })();
   return () => {
-    disposed = true; selBar.remove(); annotBar.remove(); closeAllOverlays(); root.querySelectorAll('.reader').forEach(r => r.remove()); stopSpeaking(); onSpeakingChange(null);
+    disposed = true; selBar.remove(); annotBar.remove(); aiCtrl.dispose(); closeAllOverlays(); root.querySelectorAll('.reader').forEach(r => r.remove()); stopSpeaking(); onSpeakingChange(null);
     document.removeEventListener('selectionchange', onSelChange);
     document.removeEventListener('pointerup', endSelecting); document.removeEventListener('pointercancel', endSelecting);
     views.forEach(v => v.textTask?.cancel()); save.flush(); io.disconnect(); window.removeEventListener('resize', onResize); tasks.forEach(t => t.destroy());

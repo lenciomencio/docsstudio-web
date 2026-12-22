@@ -1,12 +1,30 @@
 import { t } from '../i18n';
 import { h, debounce, ask, confirmBox, choose, toast } from '../ui';
 import { topbar, tb } from './common';
-import { exportFile } from '../share';
+import { exportFile, safeName, MIME } from '../share';
+import { attachAiControls } from '../ai/panel';
 import type { EditorApi } from '../main';
 import { Engine, addr, indexToCol, isError, displayValue, parseAddr } from '../core/formula';
 import { SheetModel, usedRange, shiftSheet, toXlsxBytes, toCsv } from '../core/xlsxio';
 
 interface State { sheets: SheetModel[]; active: number }
+
+/** Computes optimal column widths (px) based on displayed cell text length. */
+export function computeAutoFitWidths(sh: SheetModel, engine: Engine): Record<number, number> {
+  const { maxC, maxR } = usedRange(sh.cells);
+  const widths: Record<number, number> = { ...(sh.colWidths ?? {}) };
+  for (let c = 0; c <= Math.max(maxC, 0); c++) {
+    let maxLen = 6;
+    for (let r = 0; r <= Math.max(maxR, 0); r++) {
+      const raw = sh.cells[addr(c, r)];
+      if (!raw) continue;
+      const shown = displayValue(engine.get(sh.name, addr(c, r)));
+      if (shown.length > maxLen) maxLen = shown.length;
+    }
+    widths[c] = Math.max(76, Math.min(300, maxLen * 9 + 24));
+  }
+  return widths;
+}
 
 export function mount(root: HTMLElement, state: State, api: EditorApi) {
   if (!state.sheets?.length) state.sheets = [{ name: 'List1', cells: {} }];
@@ -172,6 +190,16 @@ export function mount(root: HTMLElement, state: State, api: EditorApi) {
       const n = v ? parseInt(v, 10) : NaN;
       if (n >= 30 && n <= 600) { sheet().colWidths = { ...(sheet().colWidths ?? {}), [sel.c]: n }; buildGrid(); save(); }
     }),
+    tb('↔', 'Auto-širina kolona', () => {
+      snapshot();
+      sheet().colWidths = computeAutoFitWidths(sheet(), engine);
+      buildGrid(); save();
+      toast('Širina kolona prilagođena ✓');
+    }, { 'data-testid': 'autofit-cols' }),
+    tb('📌', 'Zamrzni 1. red (zaglavlje)', () => {
+      const on = gridWrap.classList.toggle('freeze-head');
+      toast(on ? 'Zaglavlje zamrznuto ✓' : 'Zaglavlje odmrznuto');
+    }, { 'data-testid': 'freeze-row' }),
     tb('⌫', t('clearCell'), () => { fx.value = ''; commit(0); }),
   );
 
@@ -215,8 +243,27 @@ export function mount(root: HTMLElement, state: State, api: EditorApi) {
     if (fmt === 'csv') exportFile(api.meta.name + (state.sheets.length > 1 ? ' - ' + sheet().name : ''), 'csv', async () => new Blob(['\ufeff' + toCsv(sheet(), state.sheets)], { type: 'text/csv;charset=utf-8' }));
   } }, t('saveExport'));
 
-  root.append(topbar(api, [exportBtn]), h('div', { class: 'fx-bar' }, nameBox, fx, okBtn), toolbar, gridWrap, tabs);
+  const fxChips = h('div', { class: 'fx-chips', 'data-testid': 'fx-chips' },
+    ...(['SUM', 'AVERAGE', 'MIN', 'MAX', 'COUNT', 'IF'] as const).map(fn =>
+      h('button', { class: 'fx-chip', onclick: () => {
+        fx.value = '=' + fn + '()';
+        startEdit();
+        fx.setSelectionRange(fn.length + 2, fn.length + 2);
+      } }, '=' + fn),
+    ),
+  );
+  const aiCtrl = attachAiControls(root, {
+    title: () => api.meta.name,
+    getSelectedOrCurrentText: async () => toCsv(sheet(), state.sheets),
+    getDocumentText: async () => state.sheets.map(s => '=== ' + s.name + ' ===\n' + toCsv(s, state.sheets)).join('\n\n'),
+    getDocumentFile: async () => ({
+      filename: safeName(api.meta.name, 'xlsx'),
+      mime: MIME.xlsx,
+      bytes: toXlsxBytes(state.sheets),
+    }),
+  });
+  root.append(topbar(api, [...aiCtrl.buttons, exportBtn]), h('div', { class: 'fx-bar' }, nameBox, fx, okBtn), fxChips, toolbar, gridWrap, tabs);
   buildGrid(); renderTabs();
   void parseAddr;
-  return () => { save.flush(); document.removeEventListener('keydown', onKey); };
+  return () => { save.flush(); document.removeEventListener('keydown', onKey); aiCtrl.dispose(); };
 }

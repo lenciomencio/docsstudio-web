@@ -1,7 +1,8 @@
 import { t, getLang } from '../i18n';
 import { h, debounce, choose, confirmBox, pickFile, readAsDataURL, loadImageScaled, toast } from '../ui';
 import { topbar, tb } from './common';
-import { exportFile } from '../share';
+import { exportFile, safeName, MIME } from '../share';
+import { attachAiControls } from '../ai/panel';
 import type { EditorApi } from '../main';
 import { Pres, PSlide, PElement, newSlide, uid, presToPptx } from '../core/pptmodel';
 
@@ -198,9 +199,20 @@ export function mount(root: HTMLElement, pres: Pres, api: EditorApi) {
     if (fmt === 'pptx') exportFile(api.meta.name, 'pptx', () => presToPptx(pres));
     if (fmt === 'pdf') exportFile(api.meta.name, 'pdf', async () => { const [{ presToPdf }, { loadFonts }] = await Promise.all([import('../core/office2pdf'), import('../fonts')]); return presToPdf(pres, await loadFonts()); });
   } }, t('saveExport'));
-  root.append(topbar(api, [playBtn, exportBtn]), elBar, main, thumbs);
+  const slideText = (s: typeof pres.slides[number], idx: number) => '[Slajd ' + (idx + 1) + ']\n' + s.elements.filter(e => e.type === 'text' && e.text).map(e => e.text).join('\n');
+  const aiCtrl = attachAiControls(root, {
+    title: () => api.meta.name,
+    getSelectedOrCurrentText: async () => slideText(slide(), cur),
+    getDocumentText: async () => pres.slides.map((s, i) => slideText(s, i)).join('\n\n'),
+    getDocumentFile: async () => ({
+      filename: safeName(api.meta.name, 'pptx'),
+      mime: MIME.pptx,
+      bytes: await presToPptx(pres),
+    }),
+  });
+  root.append(topbar(api, [...aiCtrl.buttons, playBtn, exportBtn]), elBar, main, thumbs);
   const onResize = debounce(() => { draw(); }, 150);
   window.addEventListener('resize', onResize);
   requestAnimationFrame(() => { draw(); drawBar(); drawThumbs(); });
-  return () => { save.flush(); window.removeEventListener('resize', onResize); };
+  return () => { save.flush(); window.removeEventListener('resize', onResize); aiCtrl.dispose(); };
 }

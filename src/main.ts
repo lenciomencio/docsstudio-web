@@ -28,7 +28,7 @@ export const TYPE_INFO: Record<DocType, { label: string; icon: string; color: st
 };
 
 const app = document.getElementById('app')!;
-export const APP_VERSION = '1.9';
+export const APP_VERSION = '2.0';
 
 function langSwitch() {
   const sel = h('select', { class: 'lang-select', 'data-testid': 'lang-select', 'aria-label': t('language') },
@@ -116,35 +116,57 @@ async function home() {
     const files = await pickFile('.pdf,.docx,.xlsx,.xls,.csv,.ods,.pptx,application/pdf,image/*', true);
     if (files.length) await importFiles(files);
   } }, t('openFile'));
-  // "Skeniraj kamerom": take photos of paper pages -> one PDF; the PDF viewer then recognises the text (OCR) on the device.
-  const scanBtn = h('button', { class: 'btn big scan-btn', 'data-testid': 'scan-doc', onclick: async () => {
-    const shots: File[] = [];
-    for (;;) {
-      const [f] = await pickFile('image/*', false, 'environment');
-      if (f) shots.push(f);
-      if (!shots.length) return;
-      if (!f) break;
-      const { choose } = await import('./ui');
-      const next = await choose(t('scanPageReady', { n: shots.length }), [{ value: 'more', label: '📷 ' + t('scanAnother') }, { value: 'done', label: '✓ ' + t('scanFinish') }]);
-      if (next !== 'more') break;
-    }
-    await importImages(shots);
-  } }, '📷 ' + t('scanDoc'));
+  const openPdfBytesDoc = async (bytes: Uint8Array, name: string) => {
+    const { PDFDocument } = await import('pdf-lib');
+    const d = await PDFDocument.load(bytes, { ignoreEncryption: true });
+    const pages = d.getPages().map((_, i) => ({ src: 0, index: i, rot: 0, key: newId() }));
+    await createDoc('pdf', name, { srcs: [bytes], pages, annots: {}, flatten: false });
+  };
+  const launchScanner = async () => {
+    const { openScannerModal } = await import('./core/scanner');
+    openScannerModal(
+      (bytes, name) => openPdfBytesDoc(bytes, name),
+      (html, name) => createDoc('docx', name, { html }),
+    );
+  };
+  // "Skeniraj kamerom & OCR": multi-page camera/photo scanner with document filters, PDF export & OCR
+  const scanBtn = h('button', { class: 'btn big scan-btn', 'data-testid': 'scan-doc', onclick: () => launchScanner() }, '📷 ' + t('scanDoc') + ' / OCR');
+  const pdfToolsBtn = h('button', { class: 'btn big scan-btn', 'data-testid': 'home-pdf-tools', onclick: async () => {
+    const { openBatchPdfModal } = await import('./core/batchpdf');
+    openBatchPdfModal({ onOpenPdfBytes: openPdfBytesDoc, onOpenScanner: () => launchScanner() });
+  } }, '🧰 PDF alati (Spoji / Podijeli)');
   const filter = h('input', { class: 'recent-filter', type: 'search', placeholder: t('filterFiles'), 'aria-label': t('filterFiles'), 'data-testid': 'recent-filter', style: { display: 'none' } }) as HTMLInputElement;
   const isIos = /iPhone|iPad|iPod/.test(navigator.userAgent);
   const standalone = matchMedia('(display-mode: standalone)').matches || (navigator as any).standalone;
   const page = h('div', { class: 'home' },
     h('header', { class: 'home-head' }, h('div', { class: 'logo' }, h('img', { class: 'logo-img', src: './icons/icon-192.png', alt: 'DocsStudio' })), h('div', {}, h('h1', {}, 'DocsStudio'), h('p', { class: 'muted' }, t('tagline'))), syncChip(), langSwitch()),
-    h('div', { class: 'home-actions' }, openBtn, scanBtn),
+    h('div', { class: 'home-actions' }, openBtn, scanBtn, pdfToolsBtn),
     h('h2', { class: 'section' }, t('newDocument')),
     h('div', { class: 'new-grid' },
       (['docx', 'xlsx', 'pptx', 'pdf'] as DocType[]).map(ty => h('button', { class: 'new-card', 'data-testid': 'new-' + ty, onclick: () => newOf(ty) }, badge(ty),
         h('span', {}, ty === 'docx' ? t('wordDoc') : ty === 'xlsx' ? t('excelSheet') : ty === 'pptx' ? t('presentation') : t('blankPdf'))))),
+    h('h2', { class: 'section' }, 'Šabloni (spremni za uređivanje)'),
+    h('div', { class: 'tpl-grid', 'data-testid': 'home-templates' },
+      ...((await import('./core/templates')).TEMPLATES.map(tpl =>
+        h('button', { class: 'tpl-card', 'data-testid': 'tpl-' + tpl.id, onclick: () => createDoc(tpl.type, tpl.title, tpl.buildState()) },
+          h('span', { class: 'tpl-icon' }, tpl.icon),
+          h('span', { class: 'tpl-meta' }, h('strong', {}, tpl.title), h('small', { class: 'muted' }, tpl.subtitle)),
+        ),
+      )),
+    ),
     h('h2', { class: 'section' }, t('recentFiles')),
     filter,
     list,
     isIos && !standalone ? h('div', { class: 'hint' }, h('strong', {}, t('installHintTitle')), t('installHint1'), h('b', {}, t('installHintShare')), t('installHint2'), h('b', {}, t('installHintAdd')), t('installHint3')) : null,
     h('p', { class: 'foot muted' }, t('footer', { v: APP_VERSION })));
+  page.addEventListener('dragover', e => { e.preventDefault(); page.classList.add('drop-active'); });
+  page.addEventListener('dragleave', e => { if (e.target === page) page.classList.remove('drop-active'); });
+  page.addEventListener('drop', async e => {
+    e.preventDefault();
+    page.classList.remove('drop-active');
+    const files = Array.from(e.dataTransfer?.files || []);
+    if (files.length) await importFiles(files);
+  });
   app.replaceChildren(page);
   const [recent, clouds] = await Promise.all([listRecent(), cloudAll()]);
   list.replaceChildren(...(recent.length ? recent.map(m => h('div', { class: 'recent' },
@@ -288,3 +310,14 @@ if ('serviceWorker' in navigator && import.meta.env.PROD && !bridge) {
 }
 
 export { app };
+
+// Desktop keyboard shortcuts (Ctrl/Cmd+S -> Save/Export, Ctrl/Cmd+P -> Export/Print)
+const dsGlobalShortcuts = (e: KeyboardEvent) => {
+  if (!(e.ctrlKey || e.metaKey)) return;
+  const k = e.key.toLowerCase();
+  if (k === 's' || k === 'p') {
+    const exp = document.querySelector<HTMLButtonElement>('[data-testid="export"]');
+    if (exp) { e.preventDefault(); exp.click(); }
+  }
+};
+window.addEventListener('keydown', dsGlobalShortcuts);

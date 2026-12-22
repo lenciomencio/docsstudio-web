@@ -2,7 +2,8 @@ import mammoth from 'mammoth';
 import { t } from '../i18n';
 import { h, debounce, pickFile, readAsDataURL, loadImageScaled, loadImg, toast } from '../ui';
 import { topbar, tb } from './common';
-import { exportFile } from '../share';
+import { exportFile, safeName, MIME } from '../share';
+import { attachAiControls } from '../ai/panel';
 import type { EditorApi } from '../main';
 import type { Block, Run, Align } from '../core/docmodel';
 import { dataUrlBytes } from '../core/pdfops';
@@ -376,9 +377,28 @@ export function mount(root: HTMLElement, state: { html: string }, api: EditorApi
       return m.blocksToPdf(blocks, await loadFonts());
     });
   } }, t('saveExport'));
-  root.append(topbar(api, [exportBtn]), toolbar, findBar, h('div', { class: 'doc-scroll' }, page), status);
+  const aiCtrl = attachAiControls(root, {
+    title: () => api.meta.name,
+    getSelectedOrCurrentText: async () => {
+      const sel = window.getSelection()?.toString().trim();
+      return sel || (page.innerText || '').trim();
+    },
+    getDocumentText: async () => (page.innerText || '').trim(),
+    getDocumentFile: async () => {
+      const blocks = await domToBlocks(page);
+      const m = await import('../core/docmodel');
+      return { filename: safeName(api.meta.name, 'docx'), mime: MIME.docx, bytes: await m.blocksToDocx(blocks, api.meta.name) };
+    },
+    insertText: (txt: string) => {
+      const p = document.createElement('p');
+      p.textContent = txt;
+      page.appendChild(p);
+      save();
+    },
+  });
+  root.append(topbar(api, [...aiCtrl.buttons, exportBtn]), toolbar, findBar, h('div', { class: 'doc-scroll' }, page), status);
   status.textContent = t('wordsAuto', { n: wordCount() });
   if (!state.html || state.html.length < 80) setTimeout(() => { page.focus(); }, 100);
   void toast;
-  return () => { save.flush(); document.removeEventListener('selectionchange', onSel); stopSpeaking(); onSpeakingChange(null); clearHl(); };
+  return () => { save.flush(); document.removeEventListener('selectionchange', onSel); stopSpeaking(); onSpeakingChange(null); clearHl(); aiCtrl.dispose(); };
 }
