@@ -10,7 +10,7 @@ import { t71 } from '../i18n71';
 
 import { isPrivateHost } from '../utils/wifiPairing';
 
-export type AiProviderId = 'gemini' | 'groq' | 'xai' | 'local';
+export type AiProviderId = 'gemini' | 'groq' | 'xai' | 'openrouter' | 'deepseek' | 'local';
 
 export interface AiProviderInfo {
   id: AiProviderId;
@@ -45,6 +45,22 @@ export const AI_PROVIDERS: Record<AiProviderId, AiProviderInfo> = {
     defaultModel: 'grok-3-mini',
     keyPlaceholder: 'xai-...',
     helpUrl: 'https://console.x.ai/',
+  },
+  openrouter: {
+    id: 'openrouter',
+    name: 'OpenRouter (besplatni i plaćeni modeli)',
+    badge: 'OpenRouter',
+    defaultModel: 'openrouter/free',
+    keyPlaceholder: 'sk-or-v1-...',
+    helpUrl: 'https://openrouter.ai/keys',
+  },
+  deepseek: {
+    id: 'deepseek',
+    name: 'DeepSeek API',
+    badge: 'DeepSeek',
+    defaultModel: 'deepseek-chat',
+    keyPlaceholder: 'sk-...',
+    helpUrl: 'https://platform.deepseek.com/api_keys',
   },
   // Runs on the user's own computer; needs a started server there. This is NOT the built-in offline assistant.
   local: {
@@ -142,6 +158,11 @@ export interface AiExtra { system?: string; imageJpg?: string; json?: boolean }
 export function modelSeesImages(provider: AiProviderId, model: string): boolean {
   const m = (model || AI_PROVIDERS[provider].defaultModel).toLowerCase();
   if (provider === 'gemini') return m.startsWith('gemini');
+  if (provider === 'deepseek') return /vision|-vl\b/.test(m);
+  if (provider === 'openrouter') {
+    if (m === 'openrouter/free' || m.startsWith('deepseek/')) return /vision|-vl\b/.test(m);
+    return /vision|llava|llama-?4|-vl\b|vl:|scout|maverick|gemma-?3|gpt-4o|gpt-4\.1|gpt-5|claude|gemini|pixtral|qwen.*vl/.test(m);
+  }
   if (provider === 'xai') return /vision|grok-(?:[4-9]|\d{2})/.test(m);
   return /vision|llava|llama-?4|-vl\b|vl:|scout|maverick|gemma-?3|minicpm-v|moondream/.test(m);
 }
@@ -193,6 +214,8 @@ export function buildAiRequest(
   if (provider === 'local' && !base) throw new Error(t71('localUrlBad'));
   const endpoint = provider === 'local' ? base + '/chat/completions' : provider === 'groq'
     ? 'https://api.groq.com/openai/v1/chat/completions'
+    : provider === 'openrouter' ? 'https://openrouter.ai/api/v1/chat/completions'
+    : provider === 'deepseek' ? 'https://api.deepseek.com/chat/completions'
     : 'https://api.x.ai/v1/chat/completions';
 
   const body = {
@@ -213,6 +236,7 @@ export function buildAiRequest(
       headers: {
         'Content-Type': 'application/json',
         ...(apiKey ? { Authorization: 'Bearer ' + apiKey } : {}),
+        ...(provider === 'openrouter' ? { 'HTTP-Referer': 'https://lenciomencio.github.io/docsstudio-web/', 'X-Title': 'DocsStudio' } : {}),
       },
       body: JSON.stringify(body),
     },
