@@ -167,4 +167,18 @@ test.describe('DocsStudio 6.0 — Full Mobile E2E Audit (390×844)', () => {
     // ttsBar bottom edge must be <= bottomBar top edge!
     expect(ttsBox!.y + ttsBox!.height).toBeLessThanOrEqual(botBox!.y + 1);
   });
+
+  for (const [lang, expected] of [
+    ['en', ['PDF tools', 'Compare documents', 'Vault', 'Trash', 'Encrypted backup', 'Document wallet', 'Bills over time', 'Work hours', 'Smart Inbox & Deadlines']],
+    ['de', ['PDF-Werkzeuge', 'Dokumente vergleichen', 'Tresor', 'Papierkorb', 'Verschlüsselte Sicherung', 'Dokumenten-Wallet', 'Rechnungen im Zeitverlauf', 'Arbeitszeit', 'Smart Inbox & Fristen']],
+  ] as const) {
+    test('7. i18n: Home in ' + lang + ' has no hardcoded Serbian 6.0 labels', async ({ page }) => {
+      await page.goto('/');
+      await page.getByTestId('lang-select').selectOption(lang);
+      const home = page.locator('.home');
+      for (const e of expected) await expect(home).toContainText(e);
+      const txt = (await home.innerText()) + ' ' + (await page.getByTestId('global-search').getAttribute('placeholder'));
+      for (const bad of ['PDF alati', 'Uporedi dokumente', 'Sef (AES', 'Kanta za smeće', 'Šifrovana kopija', 'Wi-Fi prenos', 'Pretraži sadržaj', 'Digitalni novčanik', 'Računi kroz vrijeme', 'Šabloni', 'Radni sati']) expect(txt).not.toContain(bad);
+    });
+  }
 });

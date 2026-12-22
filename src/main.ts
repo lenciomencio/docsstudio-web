@@ -1,3 +1,4 @@
+import { tr } from './i18n6';
 import './style.css';
 import { h, toast, confirmBox, pickFile, ask, fmtSize, closeTopOverlay, closeAllOverlays } from './ui';
 import { LANGS, isLang, t, getLang, setLang, onLangChange, locale, Lang } from './i18n';
@@ -149,28 +150,28 @@ async function home() {
   const pdfToolsBtn = h('button', { class: 'btn big scan-btn', 'data-testid': 'home-pdf-tools', onclick: async () => {
     const { openBatchPdfModal } = await import('./core/batchpdf');
     openBatchPdfModal({ onOpenPdfBytes: openPdfBytesDoc, onOpenScanner: () => launchScanner() });
-  } }, '🧰 PDF alati (Spoji / Podijeli)');
+  } }, tr('pdfTools'));
   const diffBtn = h('button', { class: 'btn big scan-btn', 'data-testid': 'home-diff', onclick: async () => {
     const { openDiffModal } = await import('./core/diff');
     await openDiffModal();
-  } }, '⚖️ Uporedi dokumente');
+  } }, tr('compareDocs'));
   const vault = loadVault();
   const vaultUnlocked = isVaultSessionUnlocked();
   const vaultBtn = h('button', { class: 'btn big scan-btn', 'data-testid': 'home-vault', onclick: () => openVaultModal(() => home()) },
-    !vault ? '🔒 Sef (AES PIN)' : vaultUnlocked ? '🔓 Sef otključan' : '🔒 Otključaj Sef');
+    !vault ? tr('vaultNew') : vaultUnlocked ? tr('vaultOpen') : tr('vaultLocked'));
   const giroBtn = h('button', { class: 'btn big scan-btn', 'data-testid': 'home-girocode', onclick: async () => {
     const { openGiroCodeModal } = await import('./utils/girocode');
     openGiroCodeModal();
-  } }, '💳 GiroCode QR');
+  } }, tr('giro'));
   const trashBtn = h('button', { class: 'btn big scan-btn', 'data-testid': 'home-trash', onclick: () => openTrashModal(async (it) => {
     await putDoc(it.meta, it.data);
     bridge?.onSaved(it.meta.id, it.meta.name, it.meta.type);
     scheduleSync();
-  }, () => home()) }, '🗑️ Kanta za smeće');
+  }, () => home()) }, tr('trash'));
   const backupBtn = h('button', { class: 'btn big scan-btn', 'data-testid': 'home-backup', onclick: async () => {
     const { openBackupModal } = await import('./utils/backup');
     openBackupModal(() => home());
-  } }, '💾 Šifrovana kopija');
+  } }, tr('backup'));
   const wifiBtn = bridge?.startWifiTransfer ? h('button', { class: 'btn big scan-btn', 'data-testid': 'home-wifi', onclick: async () => {
     const { modal } = await import('./ui');
     const QRCode = (await import('qrcode')).default;
@@ -201,12 +202,12 @@ async function home() {
       }
     };
     await renderWifi();
-  } }, '📡 Wi-Fi prenos') : null;
+  } }, tr('wifi')) : null;
 
   const globalSearchInput = h('input', {
     class: 'recent-filter global-search',
     type: 'search',
-    placeholder: '🔍 Pretraži sadržaj svih dokumenata (uključujući OCR)…',
+    placeholder: tr('searchAll'),
     'aria-label': 'Pretraga svih dokumenata po sadržaju',
     'data-testid': 'global-search',
   }) as HTMLInputElement;
@@ -255,14 +256,14 @@ async function home() {
       walletBanner.setAttribute('data-testid', 'home-wallet-expiry-banner');
       walletBanner.replaceChildren(
         h('span', {}, `🪪 ${alerts.length} dokument(a) u Novčaniku uskoro ističe: ${alerts[0].card.title} (${alerts[0].info.badge})`),
-        h('button', { class: 'btn', onclick: () => openDocWalletModal((id) => { location.hash = '#/edit/' + id; }, () => home()) }, 'Otvori Novčanik'),
+        h('button', { class: 'btn', onclick: () => openDocWalletModal((id) => { location.hash = '#/edit/' + id; }, () => home()) }, tr('wallet')),
       );
     }
   });
 
   const v6Hub = h('div', { class: 'v6-hub', 'data-testid': 'v6-hub' },
     h('button', { class: 'v6-hub-btn', 'data-testid': 'home-smart-inbox', onclick: () => openSmartInboxModal((id) => { location.hash = '#/edit/' + id; }, () => home()) },
-      h('span', {}, '📥 Smart Inbox & Rokovi'),
+      h('span', {}, tr('inbox')),
       inboxAttn > 0 ? h('span', { class: 'v6-badge-count', 'data-testid': 'inbox-badge-count' }, String(inboxAttn)) : null,
     ),
     h('button', { class: 'v6-hub-btn', 'data-testid': 'home-behoerden', onclick: async () => {
@@ -272,21 +273,21 @@ async function home() {
         text: '',
         onCreateReplyDoc: (title, html) => { void createDoc('docx', title, { html }); },
       });
-    } }, h('span', {}, '🏛️ Behörden 2.0')),
+    } }, h('span', {}, tr('behoerden'))),
     h('button', { class: 'v6-hub-btn', 'data-testid': 'home-wallet', onclick: () => openDocWalletModal((id) => { location.hash = '#/edit/' + id; }, () => home()) },
-      h('span', {}, '🪪 Novčanik')),
+      h('span', {}, tr('wallet'))),
     h('button', { class: 'v6-hub-btn', 'data-testid': 'home-bills', onclick: async () => {
       const { openBillsTrackerModal } = await import('./utils/billsTracker');
       await openBillsTrackerModal(() => home());
-    } }, h('span', {}, '💶 Računi & Duplikati')),
+    } }, h('span', {}, tr('bills'))),
     h('button', { class: 'v6-hub-btn', 'data-testid': 'home-arbeitszeit', onclick: async () => {
       const { openArbeitszeitModal } = await import('./utils/arbeitszeit');
       openArbeitszeitModal();
-    } }, h('span', {}, '⏱️ Radni sati')),
+    } }, h('span', {}, tr('work'))),
     h('button', { class: 'v6-hub-btn', 'data-testid': 'home-convert', onclick: async () => {
       const { openConvertCenterModal } = await import('./utils/convertCenter');
       openConvertCenterModal();
-    } }, h('span', {}, '🔄 Convert Center')),
+    } }, h('span', {}, tr('convert'))),
   );
 
   const page = h('div', { class: 'home' },
@@ -300,7 +301,7 @@ async function home() {
     h('div', { class: 'new-grid' },
       (['docx', 'xlsx', 'pptx', 'pdf'] as DocType[]).map(ty => h('button', { class: 'new-card', 'data-testid': 'new-' + ty, onclick: () => newOf(ty) }, badge(ty),
         h('span', {}, ty === 'docx' ? t('wordDoc') : ty === 'xlsx' ? t('excelSheet') : ty === 'pptx' ? t('presentation') : t('blankPdf'))))),
-    h('h2', { class: 'section' }, 'Šabloni (spremni za uređivanje)'),
+    h('h2', { class: 'section' }, tr('templates')),
     h('div', { class: 'tpl-grid', 'data-testid': 'home-templates' },
       ...((await import('./core/templates')).TEMPLATES.map(tpl =>
         h('button', { class: 'tpl-card', 'data-testid': 'tpl-' + tpl.id, onclick: () => createDoc(tpl.type, tpl.title, tpl.buildState()) },
@@ -313,7 +314,7 @@ async function home() {
     filter,
     list,
     isIos && !standalone ? h('div', { class: 'hint' }, h('strong', {}, t('installHintTitle')), t('installHint1'), h('b', {}, t('installHintShare')), t('installHint2'), h('b', {}, t('installHintAdd')), t('installHint3')) : null,
-    h('p', { class: 'foot muted' }, t('footer', { v: APP_VERSION }) + ' · Offline na uređaju (AI sa API ključem i Google Drive sinhronizacija koriste internet).'));
+    h('p', { class: 'foot muted' }, t('footer', { v: APP_VERSION }) + ' · ' + tr('offline')));
   page.addEventListener('dragover', e => { e.preventDefault(); page.classList.add('drop-active'); });
   page.addEventListener('dragleave', e => { if (e.target === page) page.classList.remove('drop-active'); });
   page.addEventListener('drop', async e => {

@@ -1,3 +1,4 @@
+import { tr as tr6 } from '../i18n6';
 import { t as tr } from '../i18n';
 import * as pdfjs from 'pdfjs-dist/legacy/build/pdf.mjs';
 import workerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
@@ -144,30 +145,30 @@ export function mount(root: HTMLElement, state: State, api: EditorApi) {
       onAutoFillPdfForm: state.srcs?.[0] ? async () => {
         await openPdfAutofillModal(state.srcs[0], async (newBytes) => { await replaceDoc(newBytes); });
       } : undefined,
-    }) }, '📋 Obrasci'),
+    }) }, tr6('forms')),
     h('button', { class: 'vb-btn vb-text', title: 'Rokovi iz pisma → Kalendar (.ics)', 'data-testid': 'pdf-deadlines-btn', onclick: async () => {
       const txt = await pageText(currentPage());
       openDeadlinesModal(api.meta.name, txt);
-    } }, '📅 Rokovi'),
+    } }, tr6('deadlines')),
     h('button', { class: 'vb-btn vb-text', title: 'Behörden-Assistent 2.0 (njemačke institucije)', 'data-testid': 'pdf-behoerden-btn', onclick: async () => {
       const txt = await pageText(currentPage());
       upsertInboxFromDoc(api.meta.id, api.meta.name, txt);
       await openBehoerdenModal({ docId: api.meta.id, docName: api.meta.name, text: txt });
-    } }, '🏛️ Behörden'),
+    } }, tr6('behBtn')),
     h('button', { class: 'vb-btn vb-text', title: 'Kontrola kvaliteta PDF-a (Preflight)', 'data-testid': 'pdf-preflight-btn', onclick: async () => {
       const bytes = state.srcs?.[0] || await bakeAll();
       const txts: string[] = [];
       for (let i = 0; i < Math.min(state.pages.length, 5); i++) txts.push(await pageText(i));
       await openPdfPreflightModal(bytes, api.meta.name, txts);
-    } }, '✅ Kontrola'),
-    h('button', { class: 'vb-btn vb-text', title: 'GiroCode SEPA QR (kreiraj ili skeniraj)', 'data-testid': 'pdf-girocode-btn', onclick: () => openGiroCodeModal() }, '💳 GiroCode'),
+    } }, tr6('control')),
+    h('button', { class: 'vb-btn vb-text', title: 'GiroCode SEPA QR (kreiraj ili skeniraj)', 'data-testid': 'pdf-girocode-btn', onclick: () => openGiroCodeModal() }, tr6('girocode')),
     !api.meta.id.startsWith('stream-') ? h('button', { class: 'vb-btn vb-text', title: 'Historija verzija', 'data-testid': 'pdf-versions-btn', onclick: () => openVersionHistoryModal(api.meta.id, async (v) => {
       const prev = v.data as any;
       if (prev?.srcs && prev?.pages) {
         state.srcs = prev.srcs; state.pages = prev.pages; state.annots = prev.annots || {};
         await loadDocs(); await layout(); save();
       }
-    }) }, '🕒 Verzije') : null,
+    }) }, tr6('versions')) : null,
   );
   const searchBar = h('div', { class: 'searchbar', style: { display: 'none' }, 'data-testid': 'search-bar' });
   const selBar = h('div', { class: 'sel-bar', 'data-testid': 'sel-bar', style: { display: 'none' } });

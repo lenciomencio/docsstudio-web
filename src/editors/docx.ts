@@ -1,3 +1,4 @@
+import { tr as tr6 } from '../i18n6';
 import mammoth from 'mammoth';
 import { t } from '../i18n';
 import { h, debounce, pickFile, readAsDataURL, loadImageScaled, loadImg, toast } from '../ui';
@@ -433,8 +434,8 @@ export function mount(root: HTMLElement, state: { html: string }, api: EditorApi
       save();
     },
   });
-  const deadlinesBtn = h('button', { class: 'btn ai-top-btn', title: 'Rokovi → Kalendar (.ics)', 'data-testid': 'docx-deadlines-btn', onclick: () => openDeadlinesModal(api.meta.name, page.innerText || '') }, '📅 Rokovi');
-  const behoerdenBtn = h('button', { class: 'btn ai-top-btn', title: 'Behörden-Assistent 2.0', 'data-testid': 'docx-behoerden-btn', onclick: () => openBehoerdenModal({ docId: api.meta.id, docName: api.meta.name, text: page.innerText || '' }) }, '🏛️ Behörden');
+  const deadlinesBtn = h('button', { class: 'btn ai-top-btn', title: 'Rokovi → Kalendar (.ics)', 'data-testid': 'docx-deadlines-btn', onclick: () => openDeadlinesModal(api.meta.name, page.innerText || '') }, tr6('deadlines'));
+  const behoerdenBtn = h('button', { class: 'btn ai-top-btn', title: 'Behörden-Assistent 2.0', 'data-testid': 'docx-behoerden-btn', onclick: () => openBehoerdenModal({ docId: api.meta.id, docName: api.meta.name, text: page.innerText || '' }) }, tr6('behBtn'));
   const giroBtn = h('button', { class: 'btn ai-top-btn', title: 'Dodaj GiroCode QR na fakturu', 'data-testid': 'docx-girocode-btn', onclick: () => openGiroCodeModal({}, (dataUrl, data) => {
     const fig = document.createElement('p');
     const img = document.createElement('img');
@@ -448,11 +449,11 @@ export function mount(root: HTMLElement, state: { html: string }, api: EditorApi
     page.appendChild(fig);
     save();
     toast('GiroCode QR ubačen u dokument ✓', 2400);
-  }) }, '💳 GiroCode');
+  }) }, tr6('girocode'));
   const verBtn = h('button', { class: 'btn ai-top-btn', title: 'Historija verzija', 'data-testid': 'docx-versions-btn', onclick: () => openVersionHistoryModal(api.meta.id, async (v) => {
     const prev = v.data as any;
     if (typeof prev?.html === 'string') { page.innerHTML = prev.html; save(); }
-  }) }, '🕒 Verzije');
+  }) }, tr6('versions'));
   root.append(topbar(api, [...aiCtrl.buttons, deadlinesBtn, behoerdenBtn, giroBtn, verBtn, exportBtn]), toolbar, findBar, h('div', { class: 'doc-scroll' }, page), status);
   status.textContent = t('wordsAuto', { n: wordCount() });
   if (!state.html || state.html.length < 80) setTimeout(() => { page.focus(); }, 100);
