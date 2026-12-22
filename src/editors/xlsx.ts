@@ -1,3 +1,4 @@
+import { printDocument } from '../android';
 import { t } from '../i18n';
 import { h, debounce, ask, confirmBox, choose, toast } from '../ui';
 import { topbar, tb } from './common';
@@ -262,7 +263,8 @@ export function mount(root: HTMLElement, state: State, api: EditorApi) {
       bytes: toXlsxBytes(state.sheets),
     }),
   });
-  root.append(topbar(api, [...aiCtrl.buttons, exportBtn]), h('div', { class: 'fx-bar' }, nameBox, fx, okBtn), fxChips, toolbar, gridWrap, tabs);
+  const printBtn = h('button', { class: 'icon-btn', title: 'Print', 'aria-label': 'Print', 'data-testid': 'xlsx-print-btn', onclick: () => printDocument(api.meta.name) }, '🖨️');
+  root.append(topbar(api, [...aiCtrl.buttons, printBtn, exportBtn]), h('div', { class: 'fx-bar' }, nameBox, fx, okBtn), fxChips, toolbar, gridWrap, tabs);
   buildGrid(); renderTabs();
   void parseAddr;
   return () => { save.flush(); document.removeEventListener('keydown', onKey); aiCtrl.dispose(); };

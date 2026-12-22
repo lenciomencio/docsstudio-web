@@ -1,4 +1,6 @@
 import { tr, trx } from './i18n6';
+import { t7 } from './i18n7';
+import { openCommandPalette } from './utils/commandPalette';
 import './style.css';
 import { h, toast, confirmBox, pickFile, ask, fmtSize, closeTopOverlay, closeAllOverlays } from './ui';
 import { LANGS, isLang, t, getLang, setLang, onLangChange, locale, Lang } from './i18n';
@@ -176,7 +178,7 @@ async function home() {
     const { modal } = await import('./ui');
     const QRCode = (await import('qrcode')).default;
     const statusBox = h('div', { class: 'stack' });
-    const m = modal('📡 Wi-Fi prenos (telefon ↔ računar)', statusBox);
+    const m = modal(t7('wifiTitle'), statusBox);
     const renderWifi = async () => {
       try {
         const raw = bridge!.startWifiTransfer!();
@@ -261,7 +263,39 @@ async function home() {
     }
   });
 
+
+  const triggerCommandPalette = () => {
+    void openCommandPalette({
+      onNewDoc: (tp) => { void newOf(tp); },
+      onOpenDoc: (id) => { location.hash = '#/edit/' + id; },
+      onSmartInbox: () => { void openSmartInboxModal((id) => { location.hash = '#/edit/' + id; }, () => home()); },
+      onBehoerden: async () => {
+        const { openBehoerdenModal } = await import('./utils/behoerden');
+        await openBehoerdenModal({ docName: 'Letter', text: '', onCreateReplyDoc: (title, html) => { void createDoc('docx', title, { html }); } });
+      },
+      onWallet: () => { void openDocWalletModal((id) => { location.hash = '#/edit/' + id; }, () => home()); },
+      onBills: async () => {
+        const { openBillsTrackerModal } = await import('./utils/billsTracker');
+        await openBillsTrackerModal(() => home());
+      },
+      onArbeitszeit: async () => {
+        const { openArbeitszeitModal } = await import('./utils/arbeitszeit');
+        openArbeitszeitModal();
+      },
+      onConvert: async () => {
+        const { openConvertCenterModal } = await import('./utils/convertCenter');
+        openConvertCenterModal();
+      },
+      onVault: () => openVaultModal(() => home()),
+      onBackup: async () => { const { openBackupModal } = await import('./utils/backup'); openBackupModal(() => home()); },
+      onTrash: () => trashBtn.click(),
+      onRefreshHome: () => home(),
+    });
+  };
+  (window as any).__dsOpenCommandPalette = triggerCommandPalette;
+
   const v6Hub = h('div', { class: 'v6-hub', 'data-testid': 'v6-hub' },
+    h('button', { class: 'v6-hub-btn', 'data-testid': 'home-cmd-btn', title: 'Ctrl+K', onclick: triggerCommandPalette }, h('span', {}, t7('cmdTitle'))),
     h('button', { class: 'v6-hub-btn', 'data-testid': 'home-smart-inbox', onclick: () => openSmartInboxModal((id) => { location.hash = '#/edit/' + id; }, () => home()) },
       h('span', {}, tr('inbox')),
       inboxAttn > 0 ? h('span', { class: 'v6-badge-count', 'data-testid': 'inbox-badge-count' }, String(inboxAttn)) : null,
@@ -269,7 +303,7 @@ async function home() {
     h('button', { class: 'v6-hub-btn', 'data-testid': 'home-behoerden', onclick: async () => {
       const { openBehoerdenModal } = await import('./utils/behoerden');
       await openBehoerdenModal({
-        docName: 'Zvanično pismo',
+        docName: 'Letter',
         text: '',
         onCreateReplyDoc: (title, html) => { void createDoc('docx', title, { html }); },
       });
@@ -345,8 +379,8 @@ async function home() {
       nodes.push(h('button', { class: 'recent recent-open drive-import-row', 'data-testid': 'vault-locked-banner', onclick: () => openVaultModal(() => home()) },
         h('span', { class: 'badge', style: { background: '#475569' } }, '🔒'),
         h('span', { class: 'recent-text' },
-          h('strong', {}, hiddenLockedCount + ' zaključanih dokumenata u Sefu'),
-          h('small', { class: 'muted' }, 'Dodirni i unesi PIN da prikažeš zaštićene fajlove'),
+          h('strong', {}, '🔒 ' + hiddenLockedCount),
+          h('small', { class: 'muted' }, t7('vaultUnlockTitle')),
         ),
       ));
     }
@@ -358,14 +392,14 @@ async function home() {
       nodes.push(h('div', { class: 'recent', 'data-doc-id': m.id },
         h('button', { class: 'recent-open', onclick: () => { location.hash = '#/edit/' + m.id; } }, badge(m.type),
           h('span', { class: 'recent-text' },
-            h('strong', {}, (locked ? '🔒 ' : '') + m.name, curTag ? h('span', { class: 'doc-tag-badge' }, curTag) : null, inb ? h('span', { class: 'doc-status-badge', style: { background: statusMeta(inb.status).color } }, statusMeta(inb.status).label) : null),
+            h('strong', {}, (locked ? '🔒 ' : '') + m.name, curTag ? h('span', { class: 'doc-tag-badge' }, trx('tag:' + curTag, curTag)) : null, inb ? h('span', { class: 'doc-status-badge', style: { background: statusMeta(inb.status).color } }, statusMeta(inb.status).label) : null),
             h('small', {}, TYPE_INFO[m.type].label + ' · ' + new Date(m.updated).toLocaleString(locale(), { dateStyle: 'medium', timeStyle: 'short' }) + (m.size ? ' · ' + fmtSize(m.size) : '') + (clouds[m.id]?.pending ? ' · ☁️ ' + t('syncCloudOnly') : '')))),
         h('button', { class: 'icon-btn', title: 'Tag / Sef', 'aria-label': 'Tag ili Sef', onclick: async () => {
           const { choose } = await import('./ui');
           const act = await choose(m.name, [
-            ...DOC_TAGS.map(tg => ({ value: 'tag:' + tg, label: '🏷️ ' + tg + (curTag === tg ? ' ✓' : '') })),
-            ...(curTag ? [{ value: 'tag:clear', label: '✕ Ukloni tag' }] : []),
-            { value: 'lock', label: locked ? '🔓 Izbaci iz Sefa' : '🔒 Zaključaj u Sef' },
+            ...DOC_TAGS.map(tg => ({ value: 'tag:' + tg, label: '🏷️ ' + trx('tag:' + tg, tg) + (curTag === tg ? ' ✓' : '') })),
+            ...(curTag ? [{ value: 'tag:clear', label: t7('tagRemove') }] : []),
+            { value: 'lock', label: locked ? '🔓 ' + t7('vaultUnlock') : t7('vaultLockNow') },
           ]);
           if (!act) return;
           if (act === 'lock') {
@@ -380,7 +414,7 @@ async function home() {
           }
         } }, '🏷️'),
         h('button', { class: 'icon-btn', 'aria-label': t('rename'), onclick: async () => { const n = await ask(t('rename'), { value: m.name }); if (n) { await renameDoc(m.id, n.trim()); home(); } } }, '✎'),
-        h('button', { class: 'icon-btn', 'aria-label': t('delete'), onclick: async () => { if (await confirmBox(t('deleteFileTitle'), t('deleteFileText', { name: m.name }))) { const prevData = await getData(m.id); await moveToTrash(m, prevData); await deleteDoc(m.id); await removeFromSearchIndex(m.id); scheduleSync(); toast('Premješteno u Kantu za smeće (30 dana) 🗑️', 2500); home(); } } }, '🗑')));
+        h('button', { class: 'icon-btn', 'aria-label': t('delete'), onclick: async () => { if (await confirmBox(t('deleteFileTitle'), t('deleteFileText', { name: m.name }))) { const prevData = await getData(m.id); await moveToTrash(m, prevData); await deleteDoc(m.id); await removeFromSearchIndex(m.id); scheduleSync(); toast(t7('trashTitle') + ' ✓', 2200); home(); } } }, '🗑')));
     }
 
     if (!nodes.length) nodes.push(h('p', { class: 'muted empty' }, t('noFiles')));
@@ -545,3 +579,13 @@ const dsGlobalShortcuts = (e: KeyboardEvent) => {
   }
 };
 window.addEventListener('keydown', dsGlobalShortcuts);
+
+if (typeof window !== 'undefined' && !(window as any).__dsCmdKeyBound) {
+  (window as any).__dsCmdKeyBound = true;
+  window.addEventListener('keydown', (e: KeyboardEvent) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+      e.preventDefault();
+      (window as any).__dsOpenCommandPalette?.();
+    }
+  });
+}

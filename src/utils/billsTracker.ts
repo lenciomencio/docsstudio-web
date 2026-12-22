@@ -1,3 +1,22 @@
+import { download } from '../share';
+import { printDocument } from '../android';
+import { t7 } from '../i18n7';
+import { getLang } from '../i18n';
+
+const BILL_CAT_EN: Record<string, string> = {
+  'Struja': 'Electricity', 'Internet/Telefon': 'Internet / Phone', 'Kirija': 'Rent',
+  'Osiguranje': 'Insurance', 'Zdravlje': 'Health', 'Ostalo': 'Other',
+};
+const BILL_CAT_DE: Record<string, string> = {
+  'Struja': 'Strom', 'Internet/Telefon': 'Internet / Telefon', 'Kirija': 'Miete',
+  'Osiguranje': 'Versicherung', 'Zdravlje': 'Gesundheit', 'Ostalo': 'Sonstiges',
+};
+function trBillCat(c: string): string {
+  const l = getLang();
+  if (l === 'de') return BILL_CAT_DE[c] || c;
+  if (l === 'sr' || l === 'sr-Cyrl' || l === 'bs' || l === 'hr') return c;
+  return BILL_CAT_EN[c] || c;
+}
 // Računi kroz vrijeme (Bills & Cost Tracker with price-hike alerts) + 3-level Duplicate/Similar Document Detector.
 import { h, modal, toast, confirmBox } from '../ui';
 import { listRecent, getData, deleteDoc } from '../store';
@@ -17,6 +36,23 @@ export const BILL_CATEGORIES = [
 
 export type BillCategory = typeof BILL_CATEGORIES[number];
 
+export const TAX_CATEGORIES = [
+  'Werbungskosten',
+  'Sonderausgaben',
+  'Haushaltsnahe Dienstleistungen',
+  'Sonstiges',
+] as const;
+export type TaxCategory = typeof TAX_CATEGORIES[number];
+
+export interface SubscriptionSummary {
+  vendor: string;
+  count: number;
+  avgEur: number;
+  estMonthlyEur: number;
+  estYearlyEur: number;
+  lastDateISO: string;
+}
+
 export interface BillEntry {
   id: string;
   vendor: string;
@@ -27,6 +63,7 @@ export interface BillEntry {
   paid: boolean;
   docId?: string;
   note?: string;
+  taxCategory?: TaxCategory;
   createdAt: number;
 }
 
@@ -77,6 +114,7 @@ export function addBill(
     paid: Boolean(input.paid),
     docId: input.docId,
     note: input.note?.trim() || undefined,
+    taxCategory: input.taxCategory,
     createdAt: Date.now(),
   };
   bills.unshift(entry);
@@ -267,124 +305,245 @@ export async function findDuplicateDocuments(docs: DuplicateCandidate[]): Promis
   return groups;
 }
 
+/** Detects recurring subscriptions (2+ bills from the same vendor with amounts within ±15% of their average). */
+export function detectSubscriptions(bills: BillEntry[]): SubscriptionSummary[] {
+  const byVendor = new Map<string, BillEntry[]>();
+  for (const b of bills) {
+    const key = b.vendor.trim().toLowerCase();
+    if (!key) continue;
+    const arr = byVendor.get(key) || [];
+    arr.push(b);
+    byVendor.set(key, arr);
+  }
+  const subs: SubscriptionSummary[] = [];
+  for (const entries of byVendor.values()) {
+    if (entries.length < 2) continue;
+    const avg = entries.reduce((s, e) => s + e.amountEur, 0) / entries.length;
+    if (avg <= 0) continue;
+    const consistent = entries.every(e => Math.abs(e.amountEur - avg) / avg <= 0.15);
+    if (!consistent) continue;
+    const sorted = [...entries].sort((a, b) => b.dateISO.localeCompare(a.dateISO));
+    const avgRounded = Math.round(avg * 100) / 100;
+    subs.push({
+      vendor: sorted[0].vendor,
+      count: entries.length,
+      avgEur: avgRounded,
+      estMonthlyEur: avgRounded,
+      estYearlyEur: Math.round(avgRounded * 12 * 100) / 100,
+      lastDateISO: sorted[0].dateISO,
+    });
+  }
+  return subs.sort((a, b) => b.estYearlyEur - a.estYearlyEur);
+}
+
+export function groupBillsByTaxCategory(bills: BillEntry[]): Record<TaxCategory, { count: number; totalEur: number; entries: BillEntry[] }> {
+  const res: Record<TaxCategory, { count: number; totalEur: number; entries: BillEntry[] }> = {
+    Werbungskosten: { count: 0, totalEur: 0, entries: [] },
+    Sonderausgaben: { count: 0, totalEur: 0, entries: [] },
+    'Haushaltsnahe Dienstleistungen': { count: 0, totalEur: 0, entries: [] },
+    Sonstiges: { count: 0, totalEur: 0, entries: [] },
+  };
+  for (const b of bills) {
+    const cat: TaxCategory = b.taxCategory && TAX_CATEGORIES.includes(b.taxCategory) ? b.taxCategory : 'Sonstiges';
+    res[cat].count++;
+    res[cat].totalEur = Math.round((res[cat].totalEur + b.amountEur) * 100) / 100;
+    res[cat].entries.push(b);
+  }
+  return res;
+}
+
+export function exportBillsToCsv(bills: BillEntry[]): string {
+  const esc = (v: string | number | boolean | undefined) => {
+    const s = String(v ?? '');
+    return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+  };
+  const rows = [['Date', 'Vendor', 'Category', 'TaxCategory', 'AmountEUR', 'Paid', 'Note'].join(',')];
+  for (const b of bills) {
+    rows.push([esc(b.dateISO), esc(b.vendor), esc(b.category), esc(b.taxCategory || 'Sonstiges'), esc(b.amountEur.toFixed(2)), esc(b.paid ? 'YES' : 'NO'), esc(b.note || '')].join(','));
+  }
+  return rows.join('\n');
+}
+
+export function exportTaxSummaryCsv(bills: BillEntry[]): string {
+  const grouped = groupBillsByTaxCategory(bills);
+  const esc = (v: string | number) => {
+    const s = String(v);
+    return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+  };
+  const rows = [['TaxCategory', 'BillCount', 'TotalEUR'].join(',')];
+  for (const cat of TAX_CATEGORIES) {
+    rows.push([esc(cat), esc(grouped[cat].count), esc(grouped[cat].totalEur.toFixed(2))].join(','));
+  }
+  return rows.join('\n');
+}
+
 export async function openBillsTrackerModal(onChanged?: () => void) {
-  let activeTab: 'bills' | 'dupes' = 'bills';
+  let tab: 'bills' | 'subs' | 'tax' | 'dups' = 'bills';
   const wrap = h('div', { class: 'v6-modal', 'data-testid': 'bills-tracker-modal' });
   const tabsEl = h('div', { class: 'v6-tabs' });
   const bodyEl = h('div', { class: 'v6-list' });
 
+  const vendorIn = h('input', { class: 'v6-input', placeholder: t7('billsVendor'), 'data-testid': 'bill-vendor-in' }) as HTMLInputElement;
+  const amountIn = h('input', { class: 'v6-input', type: 'number', step: '0.01', placeholder: t7('billsAmount'), 'data-testid': 'bill-amount-in' }) as HTMLInputElement;
+  const dateIn = h('input', { class: 'v6-input', type: 'date', value: new Date().toISOString().slice(0, 10), 'data-testid': 'bill-date-in' }) as HTMLInputElement;
+  const catSel = h('select', { class: 'tts-select', 'data-testid': 'bill-cat-sel' },
+    ...BILL_CATEGORIES.map(c => h('option', { value: c }, trBillCat(c))),
+  ) as HTMLSelectElement;
+  const taxSel = h('select', { class: 'tts-select', 'data-testid': 'bill-tax-sel' },
+    ...TAX_CATEGORIES.map(c => h('option', { value: c }, c)),
+  ) as HTMLSelectElement;
+
   const render = async () => {
+    const bills = loadBills();
+    const subs = detectSubscriptions(bills);
     tabsEl.replaceChildren(
-      h('button', { class: 'btn v6-tab' + (activeTab === 'bills' ? ' primary' : ''), 'data-testid': 'bills-tab-bills', onclick: () => { activeTab = 'bills'; void render(); } }, '💶 Računi kroz vrijeme'),
-      h('button', { class: 'btn v6-tab' + (activeTab === 'dupes' ? ' primary' : ''), 'data-testid': 'bills-tab-dupes', onclick: () => { activeTab = 'dupes'; void render(); } }, '👯 Detekcija duplikata'),
+      h('button', { class: 'btn v6-tab' + (tab === 'bills' ? ' primary' : ''), 'data-testid': 'bills-tab-bills', onclick: () => { tab = 'bills'; void render(); } }, `💶 (${bills.length})`),
+      h('button', { class: 'btn v6-tab' + (tab === 'subs' ? ' primary' : ''), 'data-testid': 'bills-tab-subs', onclick: () => { tab = 'subs'; void render(); } }, `🔁 (${subs.length})`),
+      h('button', { class: 'btn v6-tab' + (tab === 'tax' ? ' primary' : ''), 'data-testid': 'bills-tab-tax', onclick: () => { tab = 'tax'; void render(); } }, '🧾 Steuer'),
+      h('button', { class: 'btn v6-tab' + (tab === 'dups' ? ' primary' : ''), 'data-testid': 'bills-tab-dupes', onclick: () => { tab = 'dups'; void render(); } }, t7('billsDupTitle')),
     );
 
-    if (activeTab === 'dupes') {
-      bodyEl.replaceChildren(h('p', { class: 'muted' }, 'Skeniram lokalne dokumente (SHA-256 + sadržaj)…'));
-      const recent = await listRecent();
+    if (tab === 'dups') {
+      const docs = await listRecent();
       const cands: DuplicateCandidate[] = [];
-      for (const m of recent) {
-        const data = await getData<any>(m.id).catch(() => undefined);
-        let bytes: Uint8Array | undefined;
-        let text = '';
-        if (data?.srcs?.[0] instanceof Uint8Array) bytes = data.srcs[0];
-        else if (typeof data?.html === 'string') {
-          text = data.html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
-          bytes = new TextEncoder().encode(data.html);
-        }
-        cands.push({ id: m.id, title: m.name, type: m.type, bytes, text });
+      for (const d of docs) {
+        const data = await getData(d.id).catch(() => undefined);
+        const bytes: Uint8Array | undefined = data?.bytes instanceof Uint8Array
+          ? data.bytes
+          : (data?.bytes ? new Uint8Array(data.bytes) : undefined);
+        const text = typeof data?.html === 'string' ? data.html.replace(/<[^>]+>/g, ' ') : (typeof data?.text === 'string' ? data.text : '');
+        cands.push({ id: d.id, title: d.name, type: d.type, bytes, text });
       }
-      const dupes = await findDuplicateDocuments(cands);
-      if (!dupes.length) {
-        bodyEl.replaceChildren(h('div', { class: 'v6-alert ok', 'data-testid': 'dupes-empty' }, '✅ Nisu pronađeni dupli ili skoro isti dokumenti.'));
-        return;
+      const groups = await findDuplicateDocuments(cands);
+      if (!groups.length) {
+        bodyEl.replaceChildren(h('div', { class: 'v6-alert ok', 'data-testid': 'dupes-empty' }, '✅ ' + t7('billsDupNone')));
+      } else {
+        bodyEl.replaceChildren(...groups.map(g => h('div', { class: 'v6-card', 'data-testid': 'dupe-group' },
+          h('div', { class: 'v6-card-head' },
+            h('strong', {}, g.level.toUpperCase()),
+            h('span', { class: 'v6-pill warn' }, `${g.items.length}x`),
+          ),
+          h('small', { class: 'muted' }, g.label),
+          ...g.items.map(it => h('div', { class: 'v6-subrow' }, h('span', {}, '📄 ' + it.title), h('small', { class: 'muted' }, it.type.toUpperCase()))),
+        )));
       }
+      return;
+    }
+
+    if (tab === 'subs') {
+      const totalMonthly = subs.reduce((s, x) => s + x.estMonthlyEur, 0);
+      const totalYearly = subs.reduce((s, x) => s + x.estYearlyEur, 0);
       bodyEl.replaceChildren(
-        ...dupes.map(g => h('div', { class: 'v6-card', 'data-testid': 'dupe-group' },
-          h('strong', {}, '👯 ' + g.label),
-          ...g.items.map(it => h('div', { class: 'v6-subrow' },
-            h('span', {}, `${it.title} (${it.type.toUpperCase()})`),
-            h('button', {
-              class: 'btn',
-              onclick: async () => {
-                if (!await confirmBox('Premjesti u Kantu za smeće', `Premjestiti duplikat "${it.title}" u Kantu za smeće?`)) return;
-                const prev = await getData(it.id);
-                const meta = recent.find(r => r.id === it.id);
-                if (meta) await moveToTrash(meta, prev);
-                await deleteDoc(it.id);
-                await removeFromSearchIndex(it.id);
-                toast('Premješteno u Kantu za smeće ✓');
-                onChanged?.();
-                void render();
-              },
-            }, '🗑 U Kantu'),
-          )),
-        )),
+        h('div', { class: 'v6-card', 'data-testid': 'bills-subscriptions-card' },
+          h('div', { class: 'v6-card-head' },
+            h('strong', {}, t7('billsSubsTitle')),
+            h('span', { class: 'v6-pill' }, `${totalMonthly.toFixed(2)} € ${t7('billsSubsPerMonth')} · ${totalYearly.toFixed(2)} € ${t7('billsSubsPerYear')}`),
+          ),
+          ...(subs.length
+            ? subs.map(s => h('div', { class: 'v6-subrow', 'data-testid': 'bill-sub-row' },
+                h('span', {}, `🔁 ${s.vendor} (${s.count}x)`),
+                h('strong', {}, `${s.estMonthlyEur.toFixed(2)} € ${t7('billsSubsPerMonth')} (${s.estYearlyEur.toFixed(2)} € ${t7('billsSubsPerYear')})`),
+              ))
+            : [h('p', { class: 'muted' }, t7('billsSubsEmpty'))]),
+        ),
       );
       return;
     }
 
-    // Bills view
-    const bills = loadBills();
+    if (tab === 'tax') {
+      const grouped = groupBillsByTaxCategory(bills);
+      bodyEl.replaceChildren(
+        h('div', { class: 'v6-card', 'data-testid': 'bills-tax-card' },
+          h('div', { class: 'v6-card-head' },
+            h('strong', {}, t7('billsTaxTitle')),
+            h('div', { class: 'row', style: { gap: '6px' } },
+              h('button', {
+                class: 'btn primary',
+                'data-testid': 'bills-tax-csv-btn',
+                onclick: () => {
+                  const csv = exportTaxSummaryCsv(bills);
+                  download(new Blob([csv], { type: 'text/csv;charset=utf-8' }), 'DocsStudio-Steuererklaerung.csv');
+                  toast('CSV ✓');
+                },
+              }, t7('billsTaxExportCsv')),
+              h('button', {
+                class: 'btn',
+                'data-testid': 'bills-tax-print-btn',
+                onclick: () => printDocument('DocsStudio-Steuererklaerung'),
+              }, t7('billsTaxPrint')),
+            ),
+          ),
+          ...TAX_CATEGORIES.map(cat => h('div', { class: 'v6-subrow', 'data-testid': 'bill-tax-row' },
+            h('span', {}, `${cat} (${grouped[cat].count})`),
+            h('strong', {}, `${grouped[cat].totalEur.toFixed(2)} €`),
+          )),
+        ),
+      );
+      return;
+    }
+
     const totals = getBillsTotals(bills);
     const vendors = analyzeVendorHistory(bills);
 
     const kpiRow = h('div', { class: 'v6-kpi-grid' },
-      h('div', { class: 'v6-kpi' }, h('small', { class: 'muted' }, 'Ovaj mjesec'), h('strong', {}, totals.monthTotal.toFixed(2) + ' €')),
-      h('div', { class: 'v6-kpi' }, h('small', { class: 'muted' }, 'Ova godina'), h('strong', {}, totals.yearTotal.toFixed(2) + ' €')),
-      h('div', { class: 'v6-kpi' }, h('small', { class: 'muted' }, 'Neplaćeno'), h('strong', { style: { color: totals.unpaidTotal > 0 ? '#ef4444' : '#16a34a' } }, totals.unpaidTotal.toFixed(2) + ' €')),
+      h('div', { class: 'v6-kpi' }, h('small', { class: 'muted' }, t7('billsMonthlyTotal')), h('strong', {}, totals.monthTotal.toFixed(2) + ' €')),
+      h('div', { class: 'v6-kpi' }, h('small', { class: 'muted' }, t7('billsYearlyTotal')), h('strong', {}, totals.yearTotal.toFixed(2) + ' €')),
+      h('div', { class: 'v6-kpi' }, h('small', { class: 'muted' }, t7('billsUnpaidTotal')), h('strong', {}, totals.unpaidTotal.toFixed(2) + ' €')),
     );
 
-    const vendorIn = h('input', { class: 'v6-input', placeholder: 'Dobavljač (npr. MONTANA, Naturstrom, Telekom)', 'data-testid': 'bill-vendor-in' }) as HTMLInputElement;
-    const catSel = h('select', { class: 'tts-select', 'data-testid': 'bill-cat-sel' },
-      ...BILL_CATEGORIES.map(c => h('option', { value: c }, c)),
-    ) as HTMLSelectElement;
-    const dateIn = h('input', { class: 'v6-input', type: 'date', value: new Date().toISOString().slice(0, 10), 'data-testid': 'bill-date-in' }) as HTMLInputElement;
-    const amtIn = h('input', { class: 'v6-input', type: 'number', step: '0.01', placeholder: 'Iznos (€)', 'data-testid': 'bill-amount-in' }) as HTMLInputElement;
     const addBtn = h('button', {
       class: 'btn primary',
       'data-testid': 'bill-add-btn',
       onclick: () => {
-        const amt = parseFloat(amtIn.value.replace(',', '.'));
-        if (!vendorIn.value.trim() || !Number.isFinite(amt) || amt <= 0) {
-          toast('Unesi dobavljača i ispravan iznos u €.', 2400);
-          return;
-        }
-        addBill({ vendor: vendorIn.value.trim(), category: catSel.value as BillCategory, dateISO: dateIn.value || new Date().toISOString().slice(0, 10), amountEur: amt, paid: false });
-        vendorIn.value = ''; amtIn.value = '';
-        toast('Račun dodat (status: Neplaćeno) ✓');
+        const v = vendorIn.value.trim();
+        const a = parseFloat(amountIn.value);
+        if (!v || !Number.isFinite(a) || a <= 0) return;
+        addBill({ vendor: v, amountEur: a, dateISO: dateIn.value || new Date().toISOString().slice(0, 10), category: catSel.value as BillCategory, taxCategory: taxSel.value as TaxCategory, paid: false });
+        vendorIn.value = '';
+        amountIn.value = '';
+        toast('✓');
         onChanged?.();
         void render();
       },
-    }, '➕ Dodaj račun');
+    }, t7('billsAddBtn'));
+
+    const csvBtn = h('button', {
+      class: 'btn',
+      'data-testid': 'bills-export-csv',
+      onclick: () => {
+        const csv = exportBillsToCsv(bills);
+        download(new Blob([csv], { type: 'text/csv;charset=utf-8' }), 'DocsStudio-Bills.csv');
+        toast('CSV ✓');
+      },
+    }, t7('exportCsv'));
 
     const formCard = h('div', { class: 'v6-card' },
-      h('strong', {}, 'Evidentiraj račun (ručno plaćeno / neplaćeno)'),
-      h('div', { class: 'v6-form-grid' }, vendorIn, catSel, dateIn, amtIn),
+      h('div', { class: 'v6-card-head' }, h('strong', {}, t7('billsAddBtn')), csvBtn),
+      h('div', { class: 'v6-form-grid' }, vendorIn, amountIn, dateIn, catSel, taxSel),
       addBtn,
     );
 
     const alerts = vendors.filter(v => v.priceHikeAlert).map(v =>
       h('div', { class: 'v6-alert warn', 'data-testid': 'bill-hike-alert' },
-        `📈 Skok cijene kod "${v.vendor}": +${v.pctChange}% (${v.previousEur?.toFixed(2)} € → ${v.latestEur.toFixed(2)} €)`,
+        `📈 ${t7('billsPriceJump')} "${v.vendor}": +${v.pctChange}% (${v.previousEur?.toFixed(2)} € → ${v.latestEur.toFixed(2)} €)`,
       ),
     );
 
     const vendorCards = vendors.map(v => h('div', { class: 'v6-card', 'data-testid': 'bill-vendor-card' },
       h('div', { class: 'v6-card-head' },
-        h('strong', {}, `${v.vendor} (${v.count} računa)`),
+        h('strong', {}, `${v.vendor} (${v.count})`),
         h('span', { class: 'v6-pill' },
-          `Ukupno ${v.totalEur.toFixed(2)} €` + (v.pctChange !== null ? ` · ${v.pctChange >= 0 ? '+' : ''}${v.pctChange}%` : ''),
+          `${v.totalEur.toFixed(2)} €` + (v.pctChange !== null ? ` · ${v.pctChange >= 0 ? '+' : ''}${v.pctChange}%` : ''),
         ),
       ),
       ...v.entries.map(e => h('div', { class: 'v6-subrow', 'data-testid': 'bill-entry-row' },
-        h('span', {}, `${e.dateISO} · ${e.category} · ${e.amountEur.toFixed(2)} €`),
+        h('span', {}, `${e.dateISO} · ${trBillCat(e.category)}${e.taxCategory ? ' · ' + e.taxCategory : ''} · ${e.amountEur.toFixed(2)} €`),
         h('div', { class: 'v6-card-actions' },
           h('button', {
             class: 'btn' + (e.paid ? '' : ' primary'),
             'data-testid': 'bill-toggle-paid',
             onclick: () => { toggleBillPaid(e.id); void render(); },
-          }, e.paid ? '✅ Plaćeno' : '⏳ Neplaćeno'),
+          }, e.paid ? '✅ ' + t7('billsPaid') : '⏳ ' + t7('billsUnpaid')),
           h('button', {
             class: 'btn',
             onclick: () => { deleteBill(e.id); void render(); },
@@ -397,11 +556,11 @@ export async function openBillsTrackerModal(onChanged?: () => void) {
       kpiRow,
       ...alerts,
       formCard,
-      ...(vendorCards.length ? vendorCards : [h('p', { class: 'muted' }, 'Još nema unesenih računa. Dodaj prvi račun iznad ili jednim dodirom iz XRechnung / ZUGFeRD e-računa.')]),
+      ...(vendorCards.length ? vendorCards : [h('p', { class: 'muted' }, t7('billsEmpty'))]),
     );
   };
 
   wrap.append(tabsEl, bodyEl);
-  modal('💶 Računi kroz vrijeme & Duplikati', wrap, { wide: true });
+  modal(t7('billsTitle'), wrap, { wide: true });
   void render();
 }

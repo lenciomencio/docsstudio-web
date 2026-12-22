@@ -1,11 +1,23 @@
-// Smart Inbox, Document Statuses, Calendar Reminder Warnings, Unanswered Letter Tracker & Fristen Dashboard (100% offline).
+// Smart Inbox, Document Statuses, Calendar Reminder Warnings, Unanswered Letter Tracker & Fristen 2.0 Dashboard (100% offline).
 import { h, modal, toast, ask } from '../ui';
 import { listRecent, getData } from '../store';
 import { extractDeadlines, exportIcsEvent } from './deadlines';
+import {
+  BUNDESLAENDER,
+  type BundeslandCode,
+  getSelectedBundesland,
+  setSelectedBundesland,
+  applyBgb193Rollover,
+  formatIsoDE,
+  addMonthsISO,
+} from './holidays';
+import { download } from '../share';
+import { t7 } from '../i18n7';
 
 export const INBOX_STORAGE_KEY = 'ds_inbox_meta_v1';
 
 export type DocStatus = 'novo' | 'akcija' | 'ceka_odgovor' | 'placeno' | 'zavrseno' | 'arhivirano';
+export type DeadlineRecurrence = 'none' | 'monthly' | 'quarterly' | 'yearly';
 
 export const DOC_STATUSES: readonly { value: DocStatus; label: string; color: string }[] = [
   { value: 'novo', label: 'Novo', color: '#3b82f6' },
@@ -42,10 +54,15 @@ export interface InboxRecord {
   caseName?: string;
   suggestedAction: string;
   updatedAt: number;
+  /** v7.0: Recurring deadline cadence */
+  recurrence?: DeadlineRecurrence;
+  /** v7.0: Wiedervorlage / snooze until ISO date (YYYY-MM-DD) */
+  snoozedUntil?: string;
 }
 
 export function statusMeta(st: DocStatus) {
-  return DOC_STATUSES.find(s => s.value === st) || DOC_STATUSES[0];
+  const base = DOC_STATUSES.find(s => s.value === st) || DOC_STATUSES[0];
+  return { ...base, label: t7(('status_' + base.value) as 'status_novo') };
 }
 
 function parseEurAmount(text: string): number | undefined {
@@ -237,29 +254,136 @@ export interface UpcomingDeadlineItem {
   rec: InboxRecord;
   daysLeft: number;
   urgency: 'overdue' | 'urgent' | 'soon' | 'normal';
+  effectiveISO?: string;
+  rolledOver?: boolean;
+  rolloverReasons?: string[];
+}
+
+export function setDocRecurrence(
+  docId: string,
+  recurrence: DeadlineRecurrence,
+  storage: Pick<Storage, 'getItem' | 'setItem'> | undefined = typeof localStorage !== 'undefined' ? localStorage : undefined,
+): InboxRecord | null {
+  const map = loadInboxMap(storage);
+  if (!map[docId]) return null;
+  map[docId].recurrence = recurrence;
+  map[docId].updatedAt = Date.now();
+  saveInboxMap(map, storage);
+  return map[docId];
+}
+
+export function advanceRecurringDeadline(
+  docId: string,
+  land: BundeslandCode = getSelectedBundesland(),
+  storage: Pick<Storage, 'getItem' | 'setItem'> | undefined = typeof localStorage !== 'undefined' ? localStorage : undefined,
+): InboxRecord | null {
+  const map = loadInboxMap(storage);
+  const rec = map[docId];
+  if (!rec || !rec.deadlineISO || !rec.recurrence || rec.recurrence === 'none') return null;
+  const months = rec.recurrence === 'monthly' ? 1 : rec.recurrence === 'quarterly' ? 3 : 12;
+  const nextRaw = addMonthsISO(rec.deadlineISO, months);
+  const bgb = applyBgb193Rollover(nextRaw, land);
+  rec.deadlineISO = bgb.effectiveISO;
+  rec.calendarAdded = false;
+  rec.snoozedUntil = undefined;
+  rec.updatedAt = Date.now();
+  saveInboxMap(map, storage);
+  return rec;
+}
+
+export function snoozeInboxItem(
+  docId: string,
+  days: number,
+  now = new Date(),
+  storage: Pick<Storage, 'getItem' | 'setItem'> | undefined = typeof localStorage !== 'undefined' ? localStorage : undefined,
+): InboxRecord | null {
+  const map = loadInboxMap(storage);
+  const rec = map[docId];
+  if (!rec) return null;
+  const until = new Date(now.getTime() + days * 86_400_000).toISOString().slice(0, 10);
+  rec.snoozedUntil = until;
+  rec.updatedAt = Date.now();
+  saveInboxMap(map, storage);
+  return rec;
+}
+
+export function unsnoozeInboxItem(
+  docId: string,
+  storage: Pick<Storage, 'getItem' | 'setItem'> | undefined = typeof localStorage !== 'undefined' ? localStorage : undefined,
+): InboxRecord | null {
+  const map = loadInboxMap(storage);
+  const rec = map[docId];
+  if (!rec) return null;
+  rec.snoozedUntil = undefined;
+  rec.updatedAt = Date.now();
+  saveInboxMap(map, storage);
+  return rec;
+}
+
+export function isSnoozed(rec: InboxRecord, todayISO = new Date().toISOString().slice(0, 10)): boolean {
+  return !!rec.snoozedUntil && rec.snoozedUntil > todayISO;
 }
 
 export function getUpcomingDeadlines(
   map: Record<string, InboxRecord>,
   now = new Date(),
+  land: BundeslandCode = getSelectedBundesland(),
 ): UpcomingDeadlineItem[] {
   const today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
   const list: UpcomingDeadlineItem[] = [];
   for (const rec of Object.values(map)) {
     if (!rec.deadlineISO || rec.status === 'zavrseno' || rec.status === 'arhivirano') continue;
-    const parts = rec.deadlineISO.split('-').map(Number);
+    const bgb = applyBgb193Rollover(rec.deadlineISO, land);
+    const parts = bgb.effectiveISO.split('-').map(Number);
     if (parts.length !== 3) continue;
     const dt = new Date(parts[0], parts[1] - 1, parts[2]).getTime();
     const daysLeft = Math.round((dt - today) / (24 * 60 * 60 * 1000));
     const urgency = daysLeft < 0 ? 'overdue' : daysLeft <= 7 ? 'urgent' : daysLeft <= 21 ? 'soon' : 'normal';
-    list.push({ rec, daysLeft, urgency });
+    list.push({
+      rec,
+      daysLeft,
+      urgency,
+      effectiveISO: bgb.effectiveISO,
+      rolledOver: bgb.rolledOver,
+      rolloverReasons: bgb.reasons,
+    });
   }
   return list.sort((a, b) => a.daysLeft - b.daysLeft);
 }
 
+export function exportDeadlinesToCsv(
+  map: Record<string, InboxRecord>,
+  land: BundeslandCode = getSelectedBundesland(),
+): string {
+  const esc = (v: string | number | undefined) => {
+    const s = String(v ?? '');
+    return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+  };
+  const rows = [
+    ['Title', 'Category', 'Sender', 'Status', 'OriginalDeadline', 'EffectiveDeadline_BGB193', 'Recurrence', 'AmountEUR', 'Case'].join(','),
+  ];
+  for (const r of Object.values(map)) {
+    if (!r.deadlineISO) continue;
+    const bgb = applyBgb193Rollover(r.deadlineISO, land);
+    rows.push([
+      esc(r.title),
+      esc(r.category),
+      esc(r.sender),
+      esc(r.status),
+      esc(r.deadlineISO),
+      esc(bgb.effectiveISO),
+      esc(r.recurrence || 'none'),
+      esc(r.amountEur != null ? r.amountEur.toFixed(2) : ''),
+      esc(r.caseName || ''),
+    ].join(','));
+  }
+  return rows.join('\n');
+}
+
 export function countInboxAttention(map: Record<string, InboxRecord>, now = Date.now()): number {
+  const todayISO = new Date(now).toISOString().slice(0, 10);
   return Object.values(map).filter(r =>
-    r.status === 'novo' || r.status === 'akcija' || hasCalendarReminderWarning(r) || hasUnansweredLetterWarning(r, now),
+    !isSnoozed(r, todayISO) && (r.status === 'novo' || r.status === 'akcija' || hasCalendarReminderWarning(r) || hasUnansweredLetterWarning(r, now)),
   ).length;
 }
 
@@ -273,7 +397,6 @@ function extractPlainTextFromStoredData(data: any): string {
 export async function openSmartInboxModal(onOpenDoc?: (id: string) => void, onChanged?: () => void) {
   const recent = await listRecent();
   const map = loadInboxMap();
-  // Ensure every local document has at least a baseline Inbox entry
   let dirty = false;
   for (const m of recent) {
     if (!map[m.id]) {
@@ -293,24 +416,44 @@ export async function openSmartInboxModal(onOpenDoc?: (id: string) => void, onCh
   if (dirty) saveInboxMap(map);
 
   let activeTab: 'all' | 'novo' | 'akcija' | 'ceka_odgovor' | 'fristen' | 'predmeti' = 'all';
+  let showSnoozed = false;
   const wrap = h('div', { class: 'v6-modal', 'data-testid': 'smart-inbox-modal' });
   const tabsEl = h('div', { class: 'v6-tabs' });
   const contentEl = h('div', { class: 'v6-list' });
 
+  const landSel = h('select', {
+    class: 'tts-select',
+    'data-testid': 'inbox-bundesland-select',
+    onchange: () => {
+      setSelectedBundesland(landSel.value as BundeslandCode);
+      render();
+    },
+  }, ...BUNDESLAENDER.map(b => h('option', { value: b.code, selected: b.code === getSelectedBundesland() }, `${b.code} · ${b.name}`))) as HTMLSelectElement;
+
+  const snoozeToggle = h('input', {
+    type: 'checkbox',
+    'data-testid': 'inbox-show-snoozed',
+    onchange: () => { showSnoozed = snoozeToggle.checked; render(); },
+  }) as HTMLInputElement;
+
   const render = () => {
+    const land = getSelectedBundesland();
     const curMap = loadInboxMap();
-    const allRecs = Object.values(curMap).sort((a, b) => b.updatedAt - a.updatedAt);
-    const fristen = getUpcomingDeadlines(curMap);
+    const todayISO = new Date().toISOString().slice(0, 10);
+    const allRecs = Object.values(curMap)
+      .filter(r => showSnoozed || !isSnoozed(r, todayISO))
+      .sort((a, b) => b.updatedAt - a.updatedAt);
+    const fristen = getUpcomingDeadlines(curMap, new Date(), land).filter(it => showSnoozed || !isSnoozed(it.rec, todayISO));
     const unanswered = allRecs.filter(r => hasUnansweredLetterWarning(r));
     const noCalCount = allRecs.filter(r => hasCalendarReminderWarning(r)).length;
 
     const tabDefs: { id: typeof activeTab; label: string }[] = [
-      { id: 'all', label: `Sve (${allRecs.length})` },
-      { id: 'novo', label: `Novo (${allRecs.filter(r => r.status === 'novo').length})` },
-      { id: 'akcija', label: `Akcija (${allRecs.filter(r => r.status === 'akcija').length})` },
-      { id: 'ceka_odgovor', label: `Čeka (${allRecs.filter(r => r.status === 'ceka_odgovor').length})` },
-      { id: 'fristen', label: `📅 Rokovi (${fristen.length})` },
-      { id: 'predmeti', label: '📁 Predmeti' },
+      { id: 'all', label: `${t7('inboxAllStatuses')} (${allRecs.length})` },
+      { id: 'novo', label: `${t7('status_novo')} (${allRecs.filter(r => r.status === 'novo').length})` },
+      { id: 'akcija', label: `${t7('status_akcija')} (${allRecs.filter(r => r.status === 'akcija').length})` },
+      { id: 'ceka_odgovor', label: `${t7('status_ceka_odgovor')} (${allRecs.filter(r => r.status === 'ceka_odgovor').length})` },
+      { id: 'fristen', label: `📅 Fristen (${fristen.length})` },
+      { id: 'predmeti', label: '📁 Cases' },
     ];
 
     tabsEl.replaceChildren(...tabDefs.map(tb => h('button', {
@@ -323,42 +466,64 @@ export async function openSmartInboxModal(onOpenDoc?: (id: string) => void, onCh
 
     if (noCalCount > 0) {
       nodes.push(h('div', { class: 'v6-alert warn', 'data-testid': 'inbox-cal-warning' },
-        `⚠️ ${noCalCount} dokument(a) ima prepoznat rok bez dodatog kalendarskog podsjetnika.`,
+        `${t7('inboxNoCalWarn')} (${noCalCount})`,
       ));
     }
     if (unanswered.length > 0) {
       nodes.push(h('div', { class: 'v6-alert warn', 'data-testid': 'inbox-unanswered-warning' },
-        `✉️ ${unanswered.length} pismo/a čeka odgovor duže od 14 dana — da li ste dobili odgovor?`,
+        `${t7('inboxUnansweredWarn')} (${unanswered.length})`,
       ));
     }
 
     if (activeTab === 'fristen') {
       if (!fristen.length) {
-        nodes.push(h('p', { class: 'muted' }, 'Trenutno nema aktivnih rokova. Otvori pismo ili pokreni obradu dokumenata.'));
+        nodes.push(h('p', { class: 'muted' }, t7('inboxNoUpcoming')));
       } else {
         for (const item of fristen) {
           const r = item.rec;
           const badgeTxt = item.daysLeft < 0
-            ? `Kasni ${Math.abs(item.daysLeft)} d.`
-            : item.daysLeft === 0 ? 'DANAS' : `za ${item.daysLeft} d.`;
+            ? `-${Math.abs(item.daysLeft)}d`
+            : item.daysLeft === 0 ? '0d' : `+${item.daysLeft}d`;
+          const dateLabel = item.rolledOver && item.effectiveISO
+            ? `${formatIsoDE(r.deadlineISO!)} → ${formatIsoDE(item.effectiveISO)} (§ 193 BGB)`
+            : r.deadlineISO!;
+          const recSel = h('select', {
+            class: 'tts-select',
+            'data-testid': 'fristen-recurrence-select',
+            onchange: () => { setDocRecurrence(r.docId, recSel.value as DeadlineRecurrence); render(); },
+          },
+            ...(['none', 'monthly', 'quarterly', 'yearly'] as DeadlineRecurrence[]).map(rc =>
+              h('option', { value: rc, selected: (r.recurrence || 'none') === rc }, t7(('rec_' + rc) as 'rec_none')),
+            ),
+          ) as HTMLSelectElement;
+
           nodes.push(h('div', { class: 'v6-card', 'data-testid': 'fristen-item' },
             h('div', { class: 'v6-card-head' },
               h('strong', {}, r.title),
-              h('span', { class: 'v6-pill ' + item.urgency }, `📅 ${r.deadlineISO} · ${badgeTxt}`),
+              h('span', { class: 'v6-pill ' + item.urgency, 'data-testid': 'fristen-date-pill' }, `📅 ${dateLabel} · ${badgeTxt}`),
             ),
             h('small', { class: 'muted' }, `${r.category} · ${r.sender}${r.amountEur ? ' · ' + r.amountEur.toFixed(2) + ' €' : ''}`),
+            item.rolledOver && item.rolloverReasons?.length
+              ? h('div', { class: 'v6-hint', 'data-testid': 'fristen-bgb193-note' }, `⚖️ ${t7('inboxBgbRollover')} (${land}): ${item.rolloverReasons.join(', ')}`)
+              : null,
             h('div', { class: 'v6-card-actions' },
+              recSel,
+              r.recurrence && r.recurrence !== 'none' ? h('button', {
+                class: 'btn',
+                'data-testid': 'fristen-next-recurrence',
+                onclick: () => { advanceRecurringDeadline(r.docId, land); onChanged?.(); render(); },
+              }, t7('inboxNextOccurrence')) : null,
               h('button', {
                 class: 'btn primary',
                 'data-testid': 'fristen-ics-btn',
                 onclick: () => {
-                  exportIcsEvent({ title: 'Rok: ' + r.title, dateISO: r.deadlineISO!, description: r.suggestedAction, docName: r.title });
+                  exportIcsEvent({ title: r.title, dateISO: item.effectiveISO || r.deadlineISO!, description: r.suggestedAction, docName: r.title });
                   markCalendarAdded(r.docId);
                   onChanged?.();
                   render();
                 },
-              }, r.calendarAdded ? '✅ U kalendaru (.ics ponovo)' : '📅 Dodaj u kalendar (.ics)'),
-              onOpenDoc ? h('button', { class: 'btn', onclick: () => { m.close(); onOpenDoc(r.docId); } }, 'Otvori') : null,
+              }, r.calendarAdded ? '✅ .ics' : t7('inboxAddCal')),
+              onOpenDoc ? h('button', { class: 'btn', onclick: () => { m.close(); onOpenDoc(r.docId); } }, t7('open')) : null,
             ),
           ));
         }
@@ -366,7 +531,7 @@ export async function openSmartInboxModal(onOpenDoc?: (id: string) => void, onCh
     } else if (activeTab === 'predmeti') {
       const grouped = new Map<string, InboxRecord[]>();
       for (const r of allRecs) {
-        const key = r.caseName || 'Bez predmeta';
+        const key = r.caseName || '—';
         const arr = grouped.get(key) || [];
         arr.push(r);
         grouped.set(key, arr);
@@ -383,9 +548,10 @@ export async function openSmartInboxModal(onOpenDoc?: (id: string) => void, onCh
     } else {
       const filtered = activeTab === 'all' ? allRecs : allRecs.filter(r => r.status === activeTab);
       if (!filtered.length) {
-        nodes.push(h('p', { class: 'muted' }, 'Nema dokumenata u ovoj grupi.'));
+        nodes.push(h('p', { class: 'muted' }, t7('inboxEmpty')));
       } else {
         for (const r of filtered) {
+          const bgb = r.deadlineISO ? applyBgb193Rollover(r.deadlineISO, land) : null;
           const stSel = h('select', {
             class: 'tts-select',
             'data-testid': 'inbox-status-select',
@@ -394,7 +560,7 @@ export async function openSmartInboxModal(onOpenDoc?: (id: string) => void, onCh
               onChanged?.();
               render();
             },
-          }, ...DOC_STATUSES.map(s => h('option', { value: s.value, selected: r.status === s.value }, s.label))) as HTMLSelectElement;
+          }, ...DOC_STATUSES.map(s => h('option', { value: s.value, selected: r.status === s.value }, statusMeta(s.value).label))) as HTMLSelectElement;
 
           nodes.push(h('div', { class: 'v6-card', 'data-testid': 'inbox-item' },
             h('div', { class: 'v6-card-head' },
@@ -404,18 +570,18 @@ export async function openSmartInboxModal(onOpenDoc?: (id: string) => void, onCh
             h('small', { class: 'muted' },
               `${r.category} · ${r.sender}`
               + (r.amountEur ? ` · ${r.amountEur.toFixed(2)} €` : '')
-              + (r.deadlineISO ? ` · Rok: ${r.deadlineISO}` : '')
-              + (r.caseName ? ` · 📁 ${r.caseName}` : ''),
+              + (bgb ? ` · 📅 ${bgb.rolledOver ? formatIsoDE(bgb.originalISO) + ' → ' + formatIsoDE(bgb.effectiveISO) + ' (§ 193 BGB)' : formatIsoDE(bgb.originalISO)}` : '')
+              + (r.caseName ? ` · 📁 ${r.caseName}` : '')
+              + (r.snoozedUntil ? ` · 💤 ${t7('inboxSnoozedUntil')} ${formatIsoDE(r.snoozedUntil)}` : ''),
             ),
-            h('div', { class: 'v6-hint' }, r.suggestedAction),
-            hasCalendarReminderWarning(r) ? h('div', { class: 'v6-warn-line' }, '⚠️ Rok bez podsjetnika u kalendaru') : null,
-            hasUnansweredLetterWarning(r) ? h('div', { class: 'v6-warn-line' }, '✉️ Da li ste dobili odgovor na ovo pismo?') : null,
+            hasCalendarReminderWarning(r) ? h('div', { class: 'v6-warn-line' }, t7('inboxNoCalWarn')) : null,
+            hasUnansweredLetterWarning(r) ? h('div', { class: 'v6-warn-line' }, t7('inboxUnansweredWarn')) : null,
             h('div', { class: 'v6-card-actions' },
               stSel,
               r.deadlineISO ? h('button', {
                 class: 'btn',
                 onclick: () => {
-                  exportIcsEvent({ title: 'Rok: ' + r.title, dateISO: r.deadlineISO!, description: r.suggestedAction, docName: r.title });
+                  exportIcsEvent({ title: r.title, dateISO: bgb?.effectiveISO || r.deadlineISO!, description: r.suggestedAction, docName: r.title });
                   markCalendarAdded(r.docId);
                   onChanged?.();
                   render();
@@ -423,16 +589,23 @@ export async function openSmartInboxModal(onOpenDoc?: (id: string) => void, onCh
               }, r.calendarAdded ? '✅ .ics' : '📅 .ics') : null,
               h('button', {
                 class: 'btn',
-                onclick: () => { markReplySent(r.docId); toast('Označeno: Odgovor poslan ✓'); onChanged?.(); render(); },
-              }, '✉️ Odgovor poslan'),
+                onclick: () => { markReplySent(r.docId); toast(t7('inboxMarkReplied') + ' ✓'); onChanged?.(); render(); },
+              }, t7('inboxMarkReplied')),
+              isSnoozed(r, todayISO)
+                ? h('button', { class: 'btn', 'data-testid': 'inbox-unsnooze-btn', onclick: () => { unsnoozeInboxItem(r.docId); onChanged?.(); render(); } }, t7('inboxUnsnooze'))
+                : h('span', { class: 'row', style: { gap: '4px' } },
+                    h('button', { class: 'btn', 'data-testid': 'inbox-snooze-3', onclick: () => { snoozeInboxItem(r.docId, 3); onChanged?.(); render(); } }, t7('inboxSnooze3')),
+                    h('button', { class: 'btn', 'data-testid': 'inbox-snooze-7', onclick: () => { snoozeInboxItem(r.docId, 7); onChanged?.(); render(); } }, t7('inboxSnooze7')),
+                    h('button', { class: 'btn', 'data-testid': 'inbox-snooze-14', onclick: () => { snoozeInboxItem(r.docId, 14); onChanged?.(); render(); } }, t7('inboxSnooze14')),
+                  ),
               h('button', {
                 class: 'btn',
                 onclick: async () => {
-                  const nm = await ask('Naziv predmeta (Case)', { value: r.caseName || '', placeholder: 'npr. Finanzamt 2026' });
+                  const nm = await ask(t7('inboxCasePlaceholder'), { value: r.caseName || '', placeholder: t7('inboxCasePlaceholder') });
                   if (nm !== null) { setDocCase(r.docId, nm); onChanged?.(); render(); }
                 },
-              }, '📁 Predmet'),
-              onOpenDoc ? h('button', { class: 'btn primary', onclick: () => { m.close(); onOpenDoc(r.docId); } }, 'Otvori') : null,
+              }, '📁'),
+              onOpenDoc ? h('button', { class: 'btn primary', onclick: () => { m.close(); onOpenDoc(r.docId); } }, t7('open')) : null,
             ),
           ));
         }
@@ -447,23 +620,35 @@ export async function openSmartInboxModal(onOpenDoc?: (id: string) => void, onCh
     'data-testid': 'inbox-batch-btn',
     onclick: async () => {
       const docs = await listRecent();
-      let count = 0;
       for (const d of docs) {
         const data = await getData(d.id).catch(() => undefined);
         upsertInboxFromDoc(d.id, d.name, extractPlainTextFromStoredData(data));
-        count++;
       }
-      toast(`Obrađeno ${count} dokumenata u Smart Inboxu ✓`, 2400);
+      toast(`✓ (${docs.length})`, 2000);
       onChanged?.();
       render();
     },
-  }, '⚡ Obradi nove dokumente');
+  }, '⚡ Sync');
+
+  const csvBtn = h('button', {
+    class: 'btn',
+    'data-testid': 'inbox-export-csv',
+    onclick: () => {
+      const csv = exportDeadlinesToCsv(loadInboxMap(), getSelectedBundesland());
+      download(new Blob([csv], { type: 'text/csv;charset=utf-8' }), 'DocsStudio-Fristen.csv');
+    },
+  }, t7('inboxCsvDeadlines'));
 
   wrap.append(
-    h('div', { class: 'v6-toolbar' }, batchBtn),
+    h('div', { class: 'v6-toolbar', style: { flexWrap: 'wrap', gap: '8px', alignItems: 'center' } },
+      batchBtn,
+      csvBtn,
+      h('label', { class: 'row', style: { gap: '4px', alignItems: 'center', fontSize: '12px' } }, t7('inboxBundesland'), landSel),
+      h('label', { class: 'row', style: { gap: '4px', alignItems: 'center', fontSize: '12px' } }, snoozeToggle, t7('inboxShowSnoozed')),
+    ),
     tabsEl,
     contentEl,
   );
-  const m = modal('📥 Smart Inbox & Rokovi (Fristen)', wrap, { wide: true });
+  const m = modal(t7('inboxTitle'), wrap, { wide: true });
   render();
 }

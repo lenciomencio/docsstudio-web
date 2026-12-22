@@ -6,6 +6,8 @@ import {
   callAi, shareTextToGrokBot, shareFileToGrokBot, OFFICIAL_LETTER_PROMPT, buildLetterDeadlinePrompt,
 } from './ai';
 import { extractDeadlines, exportIcsEvent } from '../utils/deadlines';
+import { redactPiiText } from '../utils/piiCheck';
+import { t7 } from '../i18n7';
 
 export interface AiLanguageOption {
   code: string;
@@ -45,27 +47,80 @@ export function resetAiSendConfirmationSession() {
   aiSendApprovedSession = false;
 }
 
-/** Displays a clear privacy confirmation modal before sending document text to an online AI provider. */
-export function confirmAiExternalSend(providerName: string, docTitle: string): Promise<boolean> {
-  if (aiSendApprovedSession) return Promise.resolve(true);
+let aiMaskPiiSession = true;
+
+/** Displays a privacy confirmation modal with live PII auto-redaction preview before sending text to an online AI provider. */
+export function confirmAiExternalSendWithRedaction(
+  providerName: string,
+  docTitle: string,
+  docText = '',
+): Promise<{ approved: boolean; text: string; redacted: boolean }> {
+  const red = redactPiiText(docText);
+  if (aiSendApprovedSession) {
+    const useMask = aiMaskPiiSession && red.count > 0;
+    return Promise.resolve({ approved: true, text: useMask ? red.redacted : docText, redacted: useMask });
+  }
   return new Promise(resolve => {
     let settled = false;
-    const done = (ok: boolean) => {
+    const maskCheck = h('input', {
+      type: 'checkbox',
+      checked: red.count > 0,
+      'data-testid': 'ai-mask-pii-toggle',
+    }) as HTMLInputElement;
+
+    const previewEl = h('pre', {
+      'data-testid': 'ai-mask-preview',
+      style: {
+        margin: '0',
+        padding: '8px 10px',
+        maxHeight: '130px',
+        overflow: 'auto',
+        fontSize: '11px',
+        background: 'rgba(0,0,0,0.28)',
+        borderRadius: '6px',
+        whiteSpace: 'pre-wrap',
+        wordBreak: 'break-word',
+      },
+    }, (maskCheck.checked ? red.redacted : docText).slice(0, 600));
+
+    maskCheck.onchange = () => {
+      previewEl.textContent = (maskCheck.checked ? red.redacted : docText).slice(0, 600);
+    };
+
+    const done = (approved: boolean) => {
       if (settled) return;
       settled = true;
+      const useMask = maskCheck.checked && red.count > 0;
       m.close();
-      resolve(ok);
+      resolve({ approved, text: useMask ? red.redacted : docText, redacted: useMask });
     };
-    const m = modal('🌐 Slanje teksta na AI servis (internet)', h('div', { class: 'stack', 'data-testid': 'ai-confirm-modal' },
-      h('p', { style: { margin: '0' } }, 'Sve osnovne funkcije DocsStudija rade 100% offline. Međutim, AI analiza šalje tekst dokumenta „' + docTitle + '“ putem interneta na izabrani AI servis (' + providerName + ').'),
-      h('p', { class: 'ai-privacy' }, '🔒 Tvoj API ključ i fajlovi ostaju na uređaju; šalje se samo tekstualni izvod za ovaj upit.'),
+
+    const piiSummary = red.count > 0
+      ? `${t7('aiMaskDetected')} ${red.count} (IBAN: ${red.counts.iban}, Steuer-ID: ${red.counts.steuerId}, Email: ${red.counts.email}, Phone: ${red.counts.phone})`
+      : '';
+
+    const m = modal(t7('aiSendTitle'), h('div', { class: 'stack', 'data-testid': 'ai-confirm-modal' },
+      h('p', { style: { margin: '0' } }, `${docTitle} → ${providerName}`),
+      h('p', { class: 'ai-privacy' }, t7('aiSendPrivacy')),
+      docText ? h('div', { class: 'stack', style: { gap: '6px' } },
+        piiSummary ? h('div', { class: 'v6-alert warn', 'data-testid': 'ai-pii-summary' }, piiSummary) : null,
+        h('label', { class: 'row', style: { gap: '8px', alignItems: 'center', fontSize: '13px' } }, maskCheck, t7('aiMaskToggle')),
+        h('div', { class: 'muted', style: { fontSize: '11px' } }, t7('aiMaskPreview')),
+        previewEl,
+      ) : null,
       h('div', { class: 'row wrap end' },
-        h('button', { class: 'btn', 'data-testid': 'ai-confirm-cancel', onclick: () => done(false) }, 'Otkaži'),
-        h('button', { class: 'btn', 'data-testid': 'ai-confirm-session', onclick: () => { aiSendApprovedSession = true; done(true); } }, 'Ne pitaj ponovo u ovoj sesiji'),
-        h('button', { class: 'btn primary', 'data-testid': 'ai-confirm-once', onclick: () => done(true) }, 'Pošalji ovaj put'),
+        h('button', { class: 'btn', 'data-testid': 'ai-confirm-cancel', onclick: () => done(false) }, t7('cancel')),
+        h('button', { class: 'btn', 'data-testid': 'ai-confirm-session', onclick: () => { aiSendApprovedSession = true; aiMaskPiiSession = maskCheck.checked; done(true); } }, t7('aiSendSession')),
+        h('button', { class: 'btn primary', 'data-testid': 'ai-confirm-once', onclick: () => done(true) }, t7('aiSendOnce')),
       ),
     ));
   });
+}
+
+/** Displays a clear privacy confirmation modal before sending document text to an online AI provider. */
+export async function confirmAiExternalSend(providerName: string, docTitle: string): Promise<boolean> {
+  const res = await confirmAiExternalSendWithRedaction(providerName, docTitle, '');
+  return res.approved;
 }
 
 export interface AiDocContext {
@@ -260,18 +315,18 @@ export function attachAiControls(root: HTMLElement, ctx: AiDocContext): { button
       toast('Unesi svoj besplatni Gemini / Groq ili xAI ključ u podešavanjima, ili koristi „Pošalji Grok Botu“.', 4000);
       return;
     }
-    const ok = await confirmAiExternalSend(AI_PROVIDERS[s.provider].name, ctx.title());
-    if (!ok) return;
+    const rawDocText = await ctx.getDocumentText();
+    const confirmRes = await confirmAiExternalSendWithRedaction(AI_PROVIDERS[s.provider].name, ctx.title(), rawDocText);
+    if (!confirmRes.approved) return;
 
     busy = true;
     sendBtn.disabled = true;
     input.value = '';
     messages.push({ role: 'user', content: prompt });
     renderMessages();
-    statusLine.textContent = '⏳ ' + AI_PROVIDERS[s.provider].badge + ' razmišlja…';
+    statusLine.textContent = '⏳ ' + AI_PROVIDERS[s.provider].badge + '…';
     try {
-      const docText = await ctx.getDocumentText();
-      const reply = await callAi(s.provider, key, s.model, messages.slice(-8), docText);
+      const reply = await callAi(s.provider, key, s.model, messages.slice(-8), confirmRes.text);
       messages.push({ role: 'assistant', content: reply });
       statusLine.textContent = '';
     } catch (e) {

@@ -4,6 +4,8 @@ import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 import { h, modal, toast } from '../ui';
 import { listRecent, getData } from '../store';
 import { extractDeadlines, exportIcsEvent, type DetectedDeadline } from './deadlines';
+import { applyBgb193Rollover, addMonthsISO, formatIsoDE, getSelectedBundesland, type BundeslandCode } from './holidays';
+import { t7 } from '../i18n7';
 import { loadFormsProfile, type FormsProfile } from '../core/forms';
 import { confirmShareWithPiiCheck } from './piiCheck';
 import { download } from '../share';
@@ -165,6 +167,36 @@ export interface ChecklistItem {
   linkedDocName?: string;
 }
 
+export interface RechtsbehelfInfo {
+  detected: boolean;
+  kind: 'Widerspruch' | 'Einspruch' | 'Anhörung';
+  baseDateISO: string;
+  rawDeadlineISO: string;
+  effectiveDeadlineISO: string;
+  rolledOver: boolean;
+  reasons: string[];
+  land: BundeslandCode;
+}
+
+export type BehoerdenTemplateId =
+  | 'widerspruch'
+  | 'fristverlaengerung'
+  | 'einspruch_finanzamt'
+  | 'nachreichung'
+  | 'ratenzahlung'
+  | 'terminverschiebung'
+  | 'adressaenderung';
+
+export const BEHOERDEN_TEMPLATES: readonly { id: BehoerdenTemplateId; titleDE: string }[] = [
+  { id: 'widerspruch', titleDE: 'Widerspruch gegen Bescheid' },
+  { id: 'fristverlaengerung', titleDE: 'Antrag auf Fristverlängerung' },
+  { id: 'einspruch_finanzamt', titleDE: 'Einspruch beim Finanzamt' },
+  { id: 'nachreichung', titleDE: 'Nachreichung von Unterlagen' },
+  { id: 'ratenzahlung', titleDE: 'Antrag auf Ratenzahlung / Stundung' },
+  { id: 'terminverschiebung', titleDE: 'Bitte um Terminverschiebung' },
+  { id: 'adressaenderung', titleDE: 'Mitteilung einer Adressänderung' },
+];
+
 export interface BehoerdenAnalysis {
   institution: BehoerdeInfo | null;
   letterKind: LetterKind;
@@ -173,6 +205,8 @@ export interface BehoerdenAnalysis {
   checklist: ChecklistItem[];
   steps: string[];
   disclaimer: string;
+  /** v7.0: Automatic Rechtsbehelf / Widerspruch / Einspruch detection with 1-month § 193 BGB deadline */
+  rechtsbehelf: RechtsbehelfInfo | null;
 }
 
 const CHECKLIST_RULES: { id: string; label: string; germanTerm: string; pattern: RegExp }[] = [
@@ -226,6 +260,161 @@ export function extractMissingDocsChecklist(text: string): ChecklistItem[] {
   return out;
 }
 
+export function detectRechtsbehelf(
+  text: string,
+  land: BundeslandCode = getSelectedBundesland(),
+  now = new Date(),
+): RechtsbehelfInfo | null {
+  const hasKeyword = /(widerspruch|einspruch|rechtsbehelfsbelehrung|anhörung|bescheid)/i.test(text);
+  if (!hasKeyword) return null;
+
+  let kind: 'Widerspruch' | 'Einspruch' | 'Anhörung' = 'Widerspruch';
+  if (/einspruch|finanzamt|steuerbescheid/i.test(text)) kind = 'Einspruch';
+  else if (/anhörung/i.test(text) && !/widerspruch|rechtsbehelfsbelehrung/i.test(text)) kind = 'Anhörung';
+
+  // Extract receipt/letter date (German DD.MM.YYYY or ISO YYYY-MM-DD), fallback to today
+  let baseDateISO = now.toISOString().slice(0, 10);
+  const datedMatch =
+    /(?:bescheid\s+vom|datum[:\s]+|vom|eingang[:\s]+)\s*(\d{1,2})\.(\d{1,2})\.(20\d{2})/i.exec(text)
+    || /\b(\d{1,2})\.(\d{1,2})\.(20\d{2})\b/.exec(text);
+  const isoMatch = /\b(20\d{2})-(\d{2})-(\d{2})\b/.exec(text);
+  if (datedMatch) {
+    baseDateISO = `${datedMatch[3]}-${datedMatch[2].padStart(2, '0')}-${datedMatch[1].padStart(2, '0')}`;
+  } else if (isoMatch) {
+    baseDateISO = isoMatch[0];
+  }
+
+  const rawDeadlineISO = addMonthsISO(baseDateISO, 1);
+  const bgb = applyBgb193Rollover(rawDeadlineISO, land);
+  return {
+    detected: true,
+    kind,
+    baseDateISO,
+    rawDeadlineISO,
+    effectiveDeadlineISO: bgb.effectiveISO,
+    rolledOver: bgb.rolledOver,
+    reasons: bgb.reasons,
+    land,
+  };
+}
+
+export function renderBehoerdenTemplate(
+  templateId: BehoerdenTemplateId,
+  analysis: BehoerdenAnalysis,
+  profile: FormsProfile,
+): string {
+  const senderName = profile.fullName || '[Vor- und Nachname]';
+  const senderAddr = [profile.street, profile.city].filter(Boolean).join(', ') || '[Straße Nr., PLZ Ort]';
+  const senderContact = [profile.phone, profile.email].filter(Boolean).join(' · ');
+  const instName = analysis.institution?.name || '[Name der Behörde]';
+  const refLine = analysis.refNumber
+    ? `Ihr Zeichen / Aktenzeichen: ${analysis.refNumber}`
+    : 'Ihr Zeichen / Aktenzeichen: [Aktenzeichen eintragen]';
+  const today = new Date().toLocaleDateString('de-DE');
+
+  const header = [
+    senderName,
+    senderAddr,
+    senderContact || null,
+    '',
+    instName,
+    '',
+    `Datum: ${today}`,
+    refLine,
+    '',
+  ].filter((x): x is string => x !== null).join('\n');
+
+  const bodies: Record<BehoerdenTemplateId, { subject: string; body: string }> = {
+    widerspruch: {
+      subject: 'Betreff: Fristwahrender Widerspruch gegen Ihren Bescheid',
+      body: [
+        'Sehr geehrte Damen und Herren,',
+        '',
+        'hiermit lege ich fristwahrend Widerspruch gegen Ihren oben genannten Bescheid ein.',
+        'Die ausführliche Begründung sowie eventuelle weitere Nachweise werde ich zeitnah nachreichen. Gleichzeitig beantrage ich Akteneinsicht gemäß § 25 SGB X / § 29 VwVfG.',
+        '',
+        'Bitte bestätigen Sie mir den fristgerechten Eingang dieses Widerspruchs schriftlich.',
+      ].join('\n'),
+    },
+    fristverlaengerung: {
+      subject: 'Betreff: Antrag auf Fristverlängerung',
+      body: [
+        'Sehr geehrte Damen und Herren,',
+        '',
+        'bezugnehmend auf Ihr Schreiben bitte ich höflich um eine Verlängerung der gesetzten Frist um 14 Tage, da mir einzelne angeforderte Unterlagen noch nicht vollständig vorliegen.',
+        'Sobald alle Nachweise eingetroffen sind, reiche ich diese umgehend bei Ihnen ein.',
+        '',
+        'Über eine kurze schriftliche Bestätigung der Fristverlängerung wäre ich Ihnen sehr dankbar.',
+      ].join('\n'),
+    },
+    einspruch_finanzamt: {
+      subject: 'Betreff: Einspruch gegen den Steuerbescheid (§ 347 AO)',
+      body: [
+        'Sehr geehrte Damen und Herren,',
+        '',
+        'hiermit lege ich gegen den oben genannten Steuerbescheid fristgerecht Einspruch gemäß § 347 AO ein.',
+        'Begründung: [z. B. Nicht berücksichtigte Werbungskosten / Sonderausgaben / Steuerklasse]. Die entsprechenden Belege sind diesem Schreiben beigefügt bzw. werden kurzfristig nachgereicht.',
+        '',
+        'Ich bitte um Überprüfung und Änderung des Bescheids sowie um eine schriftliche Eingangsbestätigung.',
+      ].join('\n'),
+    },
+    nachreichung: {
+      subject: 'Betreff: Nachreichung der angeforderten Unterlagen',
+      body: [
+        'Sehr geehrte Damen und Herren,',
+        '',
+        'bezugnehmend auf Ihr Schreiben übersende ich Ihnen anbei die angeforderten Unterlagen zur weiteren Bearbeitung meines Anliegens.',
+        '',
+        'Für Rückfragen stehe ich Ihnen gerne zur Verfügung und bitte um eine kurze Eingangsbestätigung.',
+      ].join('\n'),
+    },
+    ratenzahlung: {
+      subject: 'Betreff: Antrag auf Ratenzahlung / Stundung',
+      body: [
+        'Sehr geehrte Damen und Herren,',
+        '',
+        'aus meiner derzeitigen finanziellen Situation heraus ist es mir leider nicht möglich, den geforderten Gesamtbetrag in einer Summe zu begleichen.',
+        'Ich bitte Sie daher höflich um Gewährung einer Ratenzahlung in monatlichen Raten von [Betrag, z. B. 50,00 EUR] ab dem [Datum].',
+        '',
+        'Über eine wohlwollende Prüfung und schriftliche Bestätigung meines Antrags danke ich Ihnen im Voraus.',
+      ].join('\n'),
+    },
+    terminverschiebung: {
+      subject: 'Betreff: Bitte um Terminverschiebung',
+      body: [
+        'Sehr geehrte Damen und Herren,',
+        '',
+        'leider bin ich aus wichtigen beruflichen / persönlichen Gründen verhindert, den für den [Datum, Uhrzeit] angesetzten Termin wahrzunehmen.',
+        'Ich bitte Sie daher höflich um einen neuen Terminvorschlag (bevorzugt am [Wochentag / Uhrzeit]).',
+        '',
+        'Vielen Dank für Ihr Verständnis.',
+      ].join('\n'),
+    },
+    adressaenderung: {
+      subject: 'Betreff: Mitteilung meiner neuen Anschrift',
+      body: [
+        'Sehr geehrte Damen und Herren,',
+        '',
+        'hiermit teile ich Ihnen mit, dass sich meine Wohnanschrift ab dem [Datum] geändert hat.',
+        'Meine neue Anschrift lautet: ' + senderAddr + '.',
+        '',
+        'Ich bitte Sie, diese Änderung in Ihren Unterlagen zu vermerken und künftige Schreiben an die neue Adresse zu senden.',
+      ].join('\n'),
+    },
+  };
+
+  const b = bodies[templateId];
+  return [
+    header,
+    b.subject,
+    '',
+    b.body,
+    '',
+    'Mit freundlichen Grüßen',
+    senderName,
+  ].join('\n');
+}
+
 export function analyzeBehoerdenLetter(title: string, text: string): BehoerdenAnalysis {
   const combined = title + '\n' + text;
   const institution = detectInstitution(combined);
@@ -250,6 +439,7 @@ export function analyzeBehoerdenLetter(title: string, text: string): BehoerdenAn
     );
   }
 
+  const rechtsbehelf = detectRechtsbehelf(combined);
   return {
     institution,
     letterKind,
@@ -257,7 +447,8 @@ export function analyzeBehoerdenLetter(title: string, text: string): BehoerdenAn
     deadlines,
     checklist,
     steps,
-    disclaimer: NON_LEGAL_DISCLAIMER,
+    disclaimer: t7('notLegalAdvice'),
+    rechtsbehelf,
   };
 }
 
@@ -455,51 +646,62 @@ export async function openBehoerdenModal(opts: {
 
   // 1. Institution & Kind header
   const inst = analysis.institution;
+  const rb = analysis.rechtsbehelf;
   const headerCard = h('div', { class: 'v6-card' },
     h('div', { class: 'v6-card-head' },
-      h('strong', {}, (inst ? `${inst.icon} ${inst.name}` : '🏛️ Njemački zvanični dopis') + ` · ${analysis.letterKind}`),
+      h('strong', {}, (inst ? `${inst.icon} ${inst.name}` : '🏛️ ' + t7('behInstitution')) + ` · ${analysis.letterKind}`),
       analysis.refNumber ? h('span', { class: 'v6-pill' }, 'Az: ' + analysis.refNumber) : null,
     ),
-    h('p', { class: 'muted', style: { margin: '4px 0' } }, inst ? inst.summary : 'Prepoznato pismo institucije. Izaberi ili provjeri korake ispod.'),
-    h('div', { class: 'v6-alert info' }, 'ℹ️ ' + analysis.disclaimer),
+    h('div', { class: 'v6-alert info' }, 'ℹ️ ' + t7('notLegalAdvice')),
+    rb ? h('div', { class: 'v6-alert warn', 'data-testid': 'behoerden-rechtsbehelf-warn' },
+      h('div', {}, h('strong', {}, t7('behRechtsbehelfWarn'))),
+      h('div', { style: { fontSize: '12px', marginTop: '4px' } },
+        `${t7('behObjectionDeadline')} (${rb.kind}): ` +
+        (rb.rolledOver
+          ? `${formatIsoDE(rb.rawDeadlineISO)} → ${formatIsoDE(rb.effectiveDeadlineISO)} (§ 193 BGB, ${rb.land})`
+          : formatIsoDE(rb.effectiveDeadlineISO)),
+      ),
+      h('button', {
+        class: 'btn primary',
+        style: { marginTop: '6px' },
+        'data-testid': 'behoerden-objection-ics',
+        onclick: () => exportIcsEvent({
+          title: `${rb.kind}: ${inst?.name || opts.docName}`,
+          dateISO: rb.effectiveDeadlineISO,
+          description: `1-month legal deadline (${rb.kind})`,
+          docName: opts.docName,
+        }),
+      }, t7('behAddObjectionIcs')),
+    ) : null,
   );
 
-  // 2. Steps + Plain-language AI button
-  const stepsCard = h('div', { class: 'v6-card' },
-    h('strong', {}, '2. Šta institucija traži i šta uraditi'),
-    h('ul', { class: 'v6-ul' }, ...analysis.steps.map(st => h('li', {}, st))),
-    opts.onOpenAiPlain ? h('button', {
-      class: 'btn',
-      'data-testid': 'behoerden-ai-plain-btn',
-      onclick: () => {
-        const prompt = 'Objasni mi ovo njemačko pismo kao običnom čovjeku na srpskom jeziku (ijekavica): 1) Šta je ovo pismo, 2) Šta tačno traže, 3) Koji je rok, 4) Koje priloge treba poslati, 5) Šta da uradim korak po korak.';
-        m.close();
-        opts.onOpenAiPlain!(prompt);
-      },
-    }, '✨ Objasni mi kao običnom čovjeku (AI)') : null,
-  );
-
-  // 3. Deadlines
+  // 2. Deadlines
   const dlCard = h('div', { class: 'v6-card' },
-    h('strong', {}, '3. Rokovi (Fristen)'),
+    h('strong', {}, '⏰ ' + t7('inboxUpcomingTitle')),
     ...(analysis.deadlines.length
-      ? analysis.deadlines.map(dl => h('div', { class: 'v6-subrow' },
-          h('span', {}, `📅 ${dl.dateISO} — ${dl.label}`),
-          h('button', {
-            class: 'btn primary',
-            onclick: () => exportIcsEvent({ title: `Rok (${inst?.name || 'Behörde'}): ${opts.docName}`, dateISO: dl.dateISO, description: dl.context, docName: opts.docName }),
-          }, '📅 U kalendar (.ics)'),
-        ))
-      : [h('p', { class: 'muted', style: { margin: '4px 0' } }, 'Nije automatski pronađen jasan rok u tekstu — provjeri datum ručno na pismu.')]),
+      ? analysis.deadlines.map(dl => {
+          const bgb = applyBgb193Rollover(dl.dateISO);
+          const lbl = bgb.rolledOver
+            ? `${formatIsoDE(bgb.originalISO)} → ${formatIsoDE(bgb.effectiveISO)} (§ 193 BGB)`
+            : formatIsoDE(dl.dateISO);
+          return h('div', { class: 'v6-subrow' },
+            h('span', {}, `📅 ${lbl} — ${dl.label}`),
+            h('button', {
+              class: 'btn primary',
+              onclick: () => exportIcsEvent({ title: `${inst?.name || 'Behörde'}: ${opts.docName}`, dateISO: bgb.effectiveISO, description: dl.context, docName: opts.docName }),
+            }, t7('inboxAddCal')),
+          );
+        })
+      : [h('p', { class: 'muted', style: { margin: '4px 0' } }, t7('inboxNoUpcoming'))]),
   );
 
-  // 4. Missing Docs Checklist linked to local archive
+  // 3. Missing Docs Checklist linked to local archive
   const progressEl = h('span', { class: 'v6-pill', 'data-testid': 'behoerden-checklist-progress' }, '');
   const listEl = h('div', { class: 'v6-list' });
 
   const renderChecklist = () => {
     const done = checklist.filter(c => Boolean(c.linkedDocId)).length;
-    progressEl.textContent = `${done} od ${checklist.length} dodano`;
+    progressEl.textContent = `${done} / ${checklist.length}`;
     listEl.replaceChildren(...checklist.map(item => {
       const sel = h('select', {
         class: 'tts-select',
@@ -511,12 +713,12 @@ export async function openBehoerdenModal(opts: {
           renderChecklist();
         },
       },
-        h('option', { value: '' }, '— Nedostaje (izaberi dokument) —'),
-        ...localDocs.map(d => h('option', { value: d.id, selected: item.linkedDocId === d.id }, d.name)),
+        h('option', { value: '' }, '— ' + item.germanTerm + ' —'),
+        ...localDocs.map(d => h('option', { value: d.id, selected: d.id === item.linkedDocId }, d.name)),
       ) as HTMLSelectElement;
 
-      return h('div', { class: 'v6-subrow', 'data-testid': 'checklist-row' },
-        h('span', {}, (item.linkedDocId ? '✅ ' : '⬜ ') + item.label),
+      return h('div', { class: 'v6-subrow' },
+        h('span', {}, (item.linkedDocId ? '✅ ' : '⬜ ') + item.germanTerm),
         sel,
       );
     }));
@@ -528,27 +730,23 @@ export async function openBehoerdenModal(opts: {
     'data-testid': 'behoerden-build-packet-btn',
     onclick: async () => {
       const linked = checklist.filter(c => c.linkedDocId);
-      if (!linked.length) {
-        toast('Poveži bar jedan dokument iz kontrolne liste da napraviš PDF paket.', 2800);
-        return;
-      }
+      if (!linked.length) { toast(t7('behChecklistEmpty'), 2400); return; }
       const attachments: PacketAttachment[] = [];
       let combinedText = '';
       for (const item of linked) {
         const data = await getData<any>(item.linkedDocId!);
         if (!data) continue;
         if (data.srcs?.[0] instanceof Uint8Array) {
-          attachments.push({ label: `${item.label} (${item.linkedDocName || ''})`, bytes: data.srcs[0], type: 'pdf' });
+          attachments.push({ label: `${item.germanTerm} (${item.linkedDocName || ''})`, bytes: data.srcs[0], type: 'pdf' });
         } else if (typeof data.html === 'string') {
           const plain = data.html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
           combinedText += plain + '\n';
-          attachments.push({ label: `${item.label} (${item.linkedDocName || ''})`, bytes: new TextEncoder().encode(plain || item.label), type: 'text' });
+          attachments.push({ label: `${item.germanTerm} (${item.linkedDocName || ''})`, bytes: new TextEncoder().encode(plain || item.germanTerm), type: 'text' });
         } else {
-          attachments.push({ label: item.label, bytes: new TextEncoder().encode(item.linkedDocName || item.label), type: 'text' });
+          attachments.push({ label: item.germanTerm, bytes: new TextEncoder().encode(item.linkedDocName || item.germanTerm), type: 'text' });
         }
       }
-      if (!attachments.length) { toast('Izabrani fajlovi nemaju sadržaj za spajanje.', 2500); return; }
-
+      if (!attachments.length) return;
       const runExport = async () => {
         const pkt = await buildSubmissionPacketPdf({
           title: `Antrag / Paket: ${opts.docName}`,
@@ -558,26 +756,25 @@ export async function openBehoerdenModal(opts: {
           items: attachments,
         });
         const safeInst = (inst?.id || 'behoerde').replace(/[^a-z0-9]/gi, '_');
-        const filename = `Paket_${safeInst}_${new Date().getFullYear()}.pdf`;
-        download(new Blob([pkt.bytes as BlobPart], { type: 'application/pdf' }), filename);
-        toast(`PDF paket napravljen (${pkt.pageCount} str. sa Anlagenverzeichnisom) ✓`, 3200);
+        download(new Blob([pkt.bytes as BlobPart], { type: 'application/pdf' }), `Packet_${safeInst}_${new Date().getFullYear()}.pdf`);
+        toast(`PDF ✓ (${pkt.pageCount} p.)`, 2400);
       };
       confirmShareWithPiiCheck(combinedText || opts.text, {
         onContinue: () => { void runExport(); },
       });
     },
-  }, '📦 Napravi PDF paket (Anlagenverzeichnis)');
+  }, t7('behBuildPacket'));
 
   const checklistCard = h('div', { class: 'v6-card' },
     h('div', { class: 'v6-card-head' },
-      h('strong', {}, '4. Kontrolna lista priloga'),
+      h('strong', {}, t7('behChecklistTitle')),
       progressEl,
     ),
     listEl,
     h('div', { class: 'v6-card-actions' }, buildPacketBtn),
   );
 
-  // 5. Formal German Reply
+  // 4. Formal German Reply + 7 Ready-to-use Templates
   const reply = generateFormalGermanReply(analysis, profile);
   const replyArea = h('textarea', {
     class: 'v6-textarea',
@@ -585,29 +782,42 @@ export async function openBehoerdenModal(opts: {
     'data-testid': 'behoerden-reply-text',
   }, reply.german) as HTMLTextAreaElement;
 
+  const tplSel = h('select', {
+    class: 'input',
+    'data-testid': 'behoerden-template-select',
+    onchange: () => {
+      const id = tplSel.value as BehoerdenTemplateId | '';
+      if (!id) return;
+      replyArea.value = renderBehoerdenTemplate(id, analysis, profile);
+    },
+  },
+    h('option', { value: '' }, '— ' + t7('behTemplateSelect') + ' —'),
+    ...BEHOERDEN_TEMPLATES.map(tp => h('option', { value: tp.id }, t7(('behTpl_' + tp.id) as 'behTpl_widerspruch'))),
+  ) as HTMLSelectElement;
+
   const replyCard = h('div', { class: 'v6-card' },
-    h('strong', {}, '5. Formalni odgovor (DE + SR sažetak)'),
-    h('small', { class: 'muted' }, reply.serbianSummary),
+    h('strong', {}, t7('behTemplatesTitle')),
+    tplSel,
     replyArea,
     h('div', { class: 'v6-card-actions' },
       h('button', {
         class: 'btn',
         onclick: async () => {
-          try { await navigator.clipboard.writeText(replyArea.value); toast('Odgovor kopiran ✓'); } catch { toast('Kopiraj ručno iz polja iznad.'); }
+          try { await navigator.clipboard.writeText(replyArea.value); toast(t7('copied')); } catch { toast(t7('copy')); }
         },
-      }, '📋 Kopiraj DE odgovor'),
+      }, '📋 ' + t7('copy')),
       opts.onCreateReplyDoc ? h('button', {
         class: 'btn primary',
         'data-testid': 'behoerden-open-word-btn',
         onclick: () => {
           const html = replyArea.value.split('\n').map(l => `<p>${l.replace(/&/g, '&amp;').replace(/</g, '&lt;') || '<br>'}</p>`).join('');
           m.close();
-          opts.onCreateReplyDoc!(`Odgovor_${inst?.name || 'Behoerde'}`, html);
+          opts.onCreateReplyDoc!(`Reply_${inst?.name || 'Behoerde'}`, html);
         },
-      }, '📝 Otvori u Wordu') : null,
+      }, t7('behOpenInWord')) : null,
     ),
   );
 
-  wrap.append(headerCard, stepsCard, dlCard, checklistCard, replyCard);
-  const m = modal('🏛️ Behörden-Assistent 2.0', wrap, { wide: true });
+  wrap.append(headerCard, dlCard, checklistCard, replyCard);
+  const m = modal(t7('behTitle'), wrap, { wide: true });
 }

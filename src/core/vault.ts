@@ -1,6 +1,8 @@
 import { h, modal, toast } from '../ui';
 import { encryptJson, decryptJson, EncryptedBlob, isEncryptedBlob } from '../utils/crypto';
 import { migratePlaintextFormsProfile, unlockEncryptedFormsProfile, lockEncryptedFormsProfile, decryptFormsProfileToPlaintext } from './forms';
+import { setSecureScreen, printDocument } from '../android';
+import { t7 } from '../i18n7';
 
 export const DOC_TAGS = ['Faktura', 'Ugovor', 'Porez', 'Zdravlje', 'Lično', 'Posao'] as const;
 export type DocTag = typeof DOC_TAGS[number];
@@ -8,6 +10,7 @@ export type DocTag = typeof DOC_TAGS[number];
 export const TAGS_STORAGE_KEY = 'ds_doc_tags_v1';
 export const VAULT_STORAGE_KEY = 'ds_pin_vault_v1';
 export const VAULT_NOTES_KEY = 'ds_pin_vault_notes_enc_v2';
+export const VAULT_AUTOLOCK_KEY = 'ds_vault_autolock_min_v1';
 
 // ---------- Smart Scan Filename & Category Heuristics ----------
 export interface SmartScanSuggestion {
@@ -74,13 +77,24 @@ export function setDocTag(docId: string, tag: DocTag | null, storage: Pick<Stora
   storage.setItem(TAGS_STORAGE_KEY, JSON.stringify(all));
 }
 
-// ---------- Local AES-256-GCM + PBKDF2 PIN Vault ("🔒 Sef") ----------
+// ---------- Local AES-256-GCM + PBKDF2 PIN Vault 2.0 ("🔒 Sef") ----------
+export type VaultAutoLockMinutes = 0 | 1 | 5 | 15;
+
 export interface VaultData {
   salt: string;
   hash: string;
   lockedIds: string[];
   encryption?: 'AES-GCM-256';
   encCheck?: EncryptedBlob;
+  /** v7.0: PIN wrapped with the 24-char Recovery Key using PBKDF2-SHA256 + AES-256-GCM */
+  recoveryWrappedPin?: EncryptedBlob;
+  /** v7.0: Inactivity auto-lock minutes (default 5; 0 = Off) */
+  autoLockMinutes?: VaultAutoLockMinutes;
+}
+
+export interface VaultSetupResult extends VaultData {
+  /** Human-readable 24-char Recovery Key (XXXX-XXXX-XXXX-XXXX-XXXX-XXXX) — shown once to user, never stored plaintext! */
+  recoveryKey: string;
 }
 
 export interface VaultNote {
@@ -92,14 +106,90 @@ export interface VaultNote {
 
 let vaultUnlockedSession = false;
 let activeSessionPin: string | null = null;
+let lastVaultActivityMs = Date.now();
+const autoLockListeners = new Set<() => void>();
 
 export function isVaultSessionUnlocked(): boolean { return vaultUnlockedSession; }
-export function getActiveVaultPin(): string | null { return vaultUnlockedSession ? activeSessionPin : null; }
+export function getActiveVaultPin(): string | null { return activeSessionPin; }
+export function onVaultAutoLocked(cb: () => void): () => void {
+  autoLockListeners.add(cb);
+  return () => autoLockListeners.delete(cb);
+}
 
 export function lockVaultSession(): void {
   vaultUnlockedSession = false;
   activeSessionPin = null;
   lockEncryptedFormsProfile();
+}
+
+export function getVaultAutoLockMinutes(
+  storage: Pick<Storage, 'getItem'> | undefined = typeof localStorage !== 'undefined' ? localStorage : undefined,
+): VaultAutoLockMinutes {
+  const v = loadVault(storage);
+  const raw = v?.autoLockMinutes ?? Number(storage?.getItem(VAULT_AUTOLOCK_KEY) ?? 5);
+  if (raw === 0 || raw === 1 || raw === 5 || raw === 15) return raw;
+  return 5;
+}
+
+export function setVaultAutoLockMinutes(
+  mins: VaultAutoLockMinutes,
+  storage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> | undefined = typeof localStorage !== 'undefined' ? localStorage : undefined,
+): void {
+  storage?.setItem(VAULT_AUTOLOCK_KEY, String(mins));
+  const v = loadVault(storage);
+  if (v) {
+    v.autoLockMinutes = mins;
+    saveVault(v, storage);
+  }
+  touchVaultActivity();
+}
+
+export function touchVaultActivity(now = Date.now()): void {
+  lastVaultActivityMs = now;
+}
+
+/** Checks inactivity against configured auto-lock minutes; returns true if session was auto-locked. */
+export function checkVaultAutoLock(
+  now = Date.now(),
+  storage: Pick<Storage, 'getItem'> | undefined = typeof localStorage !== 'undefined' ? localStorage : undefined,
+): boolean {
+  if (!vaultUnlockedSession) return false;
+  const mins = getVaultAutoLockMinutes(storage);
+  if (mins <= 0) return false;
+  if (now - lastVaultActivityMs >= mins * 60_000) {
+    lockVaultSession();
+    for (const cb of autoLockListeners) {
+      try { cb(); } catch { /* ignore */ }
+    }
+    return true;
+  }
+  return false;
+}
+
+if (typeof window !== 'undefined') {
+  const bump = () => { if (vaultUnlockedSession) touchVaultActivity(); };
+  window.addEventListener('pointerdown', bump, { passive: true });
+  window.addEventListener('keydown', bump, { passive: true });
+  setInterval(() => { checkVaultAutoLock(); }, 15_000);
+}
+
+const RECOVERY_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+/** Generates a 24-character human-readable Recovery Key formatted as XXXX-XXXX-XXXX-XXXX-XXXX-XXXX. */
+export function generateRecoveryKey(): string {
+  const bytes = new Uint8Array(24);
+  if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < 24; i++) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  let raw = '';
+  for (let i = 0; i < 24; i++) raw += RECOVERY_ALPHABET[bytes[i] % RECOVERY_ALPHABET.length];
+  return raw.match(/.{1,4}/g)!.join('-');
+}
+
+export function normalizeRecoveryKey(key: string): string {
+  return (key || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
 }
 
 export function loadVault(storage: Pick<Storage, 'getItem'> | undefined = typeof localStorage !== 'undefined' ? localStorage : undefined): VaultData | null {
@@ -134,23 +224,77 @@ export async function hashPin(pin: string, salt: string): Promise<string> {
 export async function setupVaultPin(
   pin: string,
   storage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> | undefined = typeof localStorage !== 'undefined' ? localStorage : undefined,
-): Promise<VaultData> {
-  if (!/^\d{4,6}$/.test(pin)) throw new Error('PIN mora imati 4 do 6 cifara.');
+): Promise<VaultSetupResult> {
+  if (!/^\d{4,6}$/.test(pin)) throw new Error('PIN must be 4 to 6 digits.');
   const existing = loadVault(storage);
   const salt = Math.random().toString(36).slice(2) + Date.now().toString(36);
   const hash = await hashPin(pin, salt);
+  const recoveryKey = generateRecoveryKey();
+  const normKey = normalizeRecoveryKey(recoveryKey);
   let encCheck: EncryptedBlob | undefined;
+  let recoveryWrappedPin: EncryptedBlob | undefined;
   if (typeof crypto !== 'undefined' && crypto.subtle) {
     encCheck = await encryptJson({ ok: 'docsstudio-vault-v2' }, pin);
+    recoveryWrappedPin = await encryptJson({ pin, v: 7 }, normKey);
   }
-  const next: VaultData = { salt, hash, lockedIds: existing?.lockedIds ?? [], encryption: 'AES-GCM-256', encCheck };
+  const autoLockMinutes = existing?.autoLockMinutes ?? getVaultAutoLockMinutes(storage);
+  const next: VaultData = {
+    salt,
+    hash,
+    lockedIds: existing?.lockedIds ?? [],
+    encryption: 'AES-GCM-256',
+    encCheck,
+    recoveryWrappedPin,
+    autoLockMinutes,
+  };
   saveVault(next, storage);
   vaultUnlockedSession = true;
   activeSessionPin = pin;
+  touchVaultActivity();
   if (storage) {
     await migratePlaintextFormsProfile(pin, storage).catch(() => undefined);
   }
-  return next;
+  return { ...next, recoveryKey };
+}
+
+/** Recovers a PIN Vault using the 24-char Recovery Key, re-encrypts vault notes/profile under newPin, and issues a fresh Recovery Key. */
+export async function recoverVaultWithKey(
+  recoveryKey: string,
+  newPin: string,
+  storage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> | undefined = typeof localStorage !== 'undefined' ? localStorage : undefined,
+): Promise<{ newRecoveryKey: string; vault: VaultData }> {
+  if (!/^\d{4,6}$/.test(newPin)) throw new Error('PIN must be 4 to 6 digits.');
+  const v = loadVault(storage);
+  if (!v?.recoveryWrappedPin || !isEncryptedBlob(v.recoveryWrappedPin)) {
+    throw new Error(t7('vaultRecoverBadKey'));
+  }
+  const norm = normalizeRecoveryKey(recoveryKey);
+  if (norm.length < 16) throw new Error(t7('vaultRecoverBadKey'));
+
+  let oldPin: string;
+  try {
+    const unwrapped = await decryptJson<{ pin?: string; v?: number }>(v.recoveryWrappedPin, norm);
+    if (!unwrapped?.pin) throw new Error('missing pin');
+    oldPin = unwrapped.pin;
+  } catch {
+    throw new Error(t7('vaultRecoverBadKey'));
+  }
+
+  // Re-encrypt existing notes & forms profile from oldPin -> newPin
+  const oldNotes = await loadVaultNotes(oldPin, storage);
+  if (storage) {
+    await decryptFormsProfileToPlaintext(oldPin, storage).catch(() => undefined);
+  }
+
+  const setup = await setupVaultPin(newPin, storage);
+  if (oldNotes.length && storage) {
+    await saveVaultNotes(oldNotes, newPin, storage);
+  }
+  if (storage) {
+    await migratePlaintextFormsProfile(newPin, storage).catch(() => undefined);
+    await unlockEncryptedFormsProfile(newPin, storage).catch(() => undefined);
+  }
+  return { newRecoveryKey: setup.recoveryKey, vault: setup };
 }
 
 export async function verifyVaultPin(
@@ -171,6 +315,7 @@ export async function verifyVaultPin(
   }
   vaultUnlockedSession = true;
   activeSessionPin = pin;
+  touchVaultActivity();
   if (storage) {
     await migratePlaintextFormsProfile(pin, storage).catch(() => undefined);
     await unlockEncryptedFormsProfile(pin, storage).catch(() => undefined);
@@ -226,49 +371,147 @@ export async function saveVaultNotes(
   pin = activeSessionPin,
   storage: Pick<Storage, 'setItem'> | undefined = typeof localStorage !== 'undefined' ? localStorage : undefined,
 ): Promise<void> {
-  if (!storage || !pin) throw new Error('Otključaj Sef prije čuvanja šifrovanih bilješki.');
+  if (!storage || !pin) throw new Error('Unlock Vault first.');
   const blob = await encryptJson(notes, pin);
   storage.setItem(VAULT_NOTES_KEY, JSON.stringify(blob));
 }
 
-/** Opens the Local AES-GCM PIN Vault ("🔒 Sef") setup / unlock / lock / encrypted notes modal. */
+function showRecoveryKeyModal(recoveryKey: string, onDone: () => void) {
+  setSecureScreen(true);
+  const codeEl = h('code', {
+    'data-testid': 'vault-recovery-key',
+    style: {
+      display: 'block',
+      padding: '12px',
+      fontSize: '15px',
+      fontWeight: '700',
+      letterSpacing: '0.08em',
+      textAlign: 'center',
+      background: 'rgba(0,0,0,0.28)',
+      borderRadius: '8px',
+      wordBreak: 'break-all',
+    },
+  }, recoveryKey);
+
+  const m = modal(t7('vaultRecoveryTitle'), h('div', { class: 'stack', 'data-testid': 'vault-recovery-modal' },
+    h('p', { class: 'v6-alert warn', style: { margin: '0' } }, t7('vaultRecoveryWarn')),
+    codeEl,
+    h('div', { class: 'row wrap end' },
+      h('button', {
+        class: 'btn',
+        'data-testid': 'vault-copy-recovery',
+        onclick: async () => {
+          try { await navigator.clipboard?.writeText(recoveryKey); toast(t7('copied')); }
+          catch { toast(recoveryKey, 4000); }
+        },
+      }, t7('vaultRecoveryCopy')),
+      h('button', {
+        class: 'btn',
+        'data-testid': 'vault-print-recovery',
+        onclick: () => printDocument('DocsStudio-Recovery-Key'),
+      }, t7('vaultRecoveryPrint')),
+      h('button', { class: 'btn primary', 'data-testid': 'vault-recovery-done', onclick: () => { m.close(); onDone(); } }, t7('close')),
+    ),
+  ), { onClose: () => setSecureScreen(false) });
+}
+
+function openRecoverWithKeyModal(onChanged: () => void) {
+  setSecureScreen(true);
+  const keyIn = h('input', {
+    class: 'input',
+    type: 'text',
+    placeholder: 'XXXX-XXXX-XXXX-XXXX-XXXX-XXXX',
+    'data-testid': 'vault-recover-key-input',
+  }) as HTMLInputElement;
+  const newPinIn = h('input', {
+    class: 'input',
+    type: 'password',
+    inputmode: 'numeric',
+    maxlength: '6',
+    placeholder: '4–6',
+    'data-testid': 'vault-recover-newpin-input',
+  }) as HTMLInputElement;
+  const status = h('p', { class: 'muted', style: { margin: '0' } });
+
+  const m = modal(t7('vaultRecoverTitle'), h('div', { class: 'stack', 'data-testid': 'vault-recover-modal' },
+    h('label', { class: 'field' }, h('span', {}, t7('vaultRecoverKeyLabel')), keyIn),
+    h('label', { class: 'field' }, h('span', {}, t7('vaultRecoverNewPin')), newPinIn),
+    status,
+    h('div', { class: 'row end' },
+      h('button', { class: 'btn', onclick: () => m.close() }, t7('cancel')),
+      h('button', {
+        class: 'btn primary',
+        'data-testid': 'vault-recover-submit',
+        onclick: async () => {
+          try {
+            const res = await recoverVaultWithKey(keyIn.value.trim(), newPinIn.value.trim());
+            m.close();
+            showRecoveryKeyModal(res.newRecoveryKey, onChanged);
+          } catch (e) {
+            status.textContent = (e as Error).message;
+            status.className = 'error';
+          }
+        },
+      }, t7('vaultRecoverBtn')),
+    ),
+  ), { onClose: () => setSecureScreen(false) });
+  setTimeout(() => keyIn.focus(), 50);
+}
+
+/** Opens the Local AES-GCM PIN Vault 2.0 setup / unlock / lock / recovery / encrypted notes modal. */
 export function openVaultModal(onChanged: () => void) {
+  setSecureScreen(true);
   const v = loadVault();
   const pinInput = h('input', {
     class: 'input',
     type: 'password',
     inputmode: 'numeric',
     maxlength: '6',
-    placeholder: '4–6 cifara (npr. 2580)',
+    placeholder: '4–6',
     'data-testid': 'vault-pin-input',
   }) as HTMLInputElement;
   const status = h('p', { class: 'muted', style: { margin: '0' } });
 
   if (!v) {
-    const m = modal('🔒 Postavi PIN Sef (AES-256-GCM)', h('div', { class: 'stack' },
-      h('p', { class: 'ai-privacy' }, '🛡️ Stvarno AES-256-GCM šifrovanje (PBKDF2-SHA256) na uređaju: tvoj profil (IBAN, Steuer-ID, adresa) i bilješke u Sefu biće šifrovani na disku, a zaključani dokumenti skriveni dok ne uneseš PIN.'),
-      h('label', { class: 'field' }, h('span', {}, 'Novi PIN (4–6 cifara)'), pinInput),
+    const m = modal(t7('vaultSetupTitle'), h('div', { class: 'stack', 'data-testid': 'vault-setup-modal' },
+      h('p', { class: 'ai-privacy' }, t7('vaultSecureNote')),
+      h('label', { class: 'field' }, h('span', {}, t7('vaultNewPin')), pinInput),
       status,
       h('div', { class: 'row end' },
-        h('button', { class: 'btn', onclick: () => m.close() }, 'Otkaži'),
+        h('button', { class: 'btn', onclick: () => m.close() }, t7('cancel')),
         h('button', { class: 'btn primary', 'data-testid': 'vault-save-pin', onclick: async () => {
           try {
-            await setupVaultPin(pinInput.value.trim());
-            toast('Sef aktiviran (AES-256-GCM) ✓');
+            const res = await setupVaultPin(pinInput.value.trim());
             m.close();
-            onChanged();
+            showRecoveryKeyModal(res.recoveryKey, onChanged);
           } catch (e) { status.textContent = (e as Error).message; status.className = 'error'; }
-        } }, 'Aktiviraj Sef'),
+        } }, t7('vaultActivate')),
       ),
-    ));
+    ), { onClose: () => setSecureScreen(false) });
     setTimeout(() => pinInput.focus(), 50);
     return;
   }
 
   if (vaultUnlockedSession) {
+    touchVaultActivity();
     const notesBox = h('div', { class: 'stack' });
-    const noteTitle = h('input', { class: 'input', type: 'text', placeholder: 'Naziv (npr. Poreski broj / PIN kartice)' }) as HTMLInputElement;
-    const noteBody = h('textarea', { class: 'input', rows: '2', placeholder: 'Šifrovani sadržaj…' }) as HTMLTextAreaElement;
+    const noteTitle = h('input', { class: 'input', type: 'text', placeholder: t7('vaultNoteTitlePh') }) as HTMLInputElement;
+    const noteBody = h('textarea', { class: 'input', rows: '2', placeholder: t7('vaultNoteBodyPh') }) as HTMLTextAreaElement;
+
+    const autoLockSel = h('select', {
+      class: 'input',
+      'data-testid': 'vault-autolock-select',
+      style: { maxWidth: '140px' },
+      onchange: () => {
+        setVaultAutoLockMinutes(Number(autoLockSel.value) as VaultAutoLockMinutes);
+        toast(t7('save') + ' ✓', 1500);
+      },
+    },
+      ...([1, 5, 15, 0] as VaultAutoLockMinutes[]).map(mins =>
+        h('option', { value: String(mins), selected: getVaultAutoLockMinutes() === mins },
+          mins === 0 ? t7('vaultAutoLockOff') : `${mins} ${t7('vaultAutoLockMin')}`),
+      ),
+    ) as HTMLSelectElement;
 
     const renderNotes = async () => {
       const notes = await loadVaultNotes();
@@ -281,53 +524,61 @@ export function openVaultModal(onChanged: () => void) {
               await renderNotes();
             } }, '✕'),
           ),
-        ) : [h('p', { class: 'muted', style: { margin: '0', fontSize: '12px' } }, 'Nema šifrovanih bilješki u Sefu.')]),
+        ) : [h('p', { class: 'muted', style: { margin: '0', fontSize: '12px' } }, t7('vaultNotesEmpty'))]),
       );
     };
 
-    const m = modal('🔓 Sef je otključan (AES-256-GCM)', h('div', { class: 'stack' },
-      h('p', { class: 'ai-privacy' }, '🛡️ Zaključani dokumenti (' + v.lockedIds.length + ') i tvoj šifrovani profil obrazaca su dostupni tokom ove sesije.'),
+    const m = modal(t7('vaultUnlockedTitle'), h('div', { class: 'stack', 'data-testid': 'vault-unlocked-modal' },
+      h('p', { class: 'ai-privacy' }, t7('vaultSecureNote') + ' (' + v.lockedIds.length + ')'),
+      h('div', { class: 'row wrap', style: { alignItems: 'center', justifyContent: 'space-between' } },
+        h('span', { style: { fontSize: '13px' } }, '⏱️ ' + t7('vaultAutoLock')),
+        autoLockSel,
+      ),
       notesBox,
       h('div', { class: 'stack' },
         noteTitle,
         noteBody,
         h('button', { class: 'btn', onclick: async () => {
-          if (!noteTitle.value.trim() || !noteBody.value.trim()) { toast('Unesi naziv i tekst bilješke.', 2000); return; }
+          if (!noteTitle.value.trim() || !noteBody.value.trim()) return;
           const cur = await loadVaultNotes();
           cur.unshift({ id: 'vn-' + Date.now(), title: noteTitle.value.trim(), body: noteBody.value.trim(), updated: Date.now() });
           await saveVaultNotes(cur);
           noteTitle.value = ''; noteBody.value = '';
-          toast('Šifrovano i sačuvano u Sefu ✓', 2000);
+          toast(t7('save') + ' ✓', 1800);
           await renderNotes();
-        } }, '➕ Dodaj šifrovanu bilješku'),
+        } }, t7('vaultAddNote')),
       ),
       h('div', { class: 'row wrap' },
-        h('button', { class: 'btn primary', 'data-testid': 'vault-lock-now', onclick: () => { lockVaultSession(); toast('Sef zaključan 🔒'); m.close(); onChanged(); } }, '🔒 Zaključaj odmah'),
-        h('button', { class: 'btn danger', 'data-testid': 'vault-disable', onclick: async () => { await disableVaultPin(); toast('PIN Sef isključen.'); m.close(); onChanged(); } }, 'Isključi PIN'),
+        h('button', { class: 'btn primary', 'data-testid': 'vault-lock-now', onclick: () => { lockVaultSession(); m.close(); onChanged(); } }, t7('vaultLockNow')),
+        h('button', { class: 'btn danger', 'data-testid': 'vault-disable', onclick: async () => { await disableVaultPin(); m.close(); onChanged(); } }, t7('vaultDisable')),
       ),
-    ), { wide: true });
+    ), { wide: true, onClose: () => setSecureScreen(false) });
     renderNotes();
     return;
   }
 
-  const m = modal('🔒 Otključaj Sef', h('div', { class: 'stack' },
-    h('label', { class: 'field' }, h('span', {}, 'Unesi PIN'), pinInput),
+  const m = modal(t7('vaultUnlockTitle'), h('div', { class: 'stack', 'data-testid': 'vault-unlock-modal' },
+    h('label', { class: 'field' }, h('span', {}, t7('vaultEnterPin')), pinInput),
     status,
+    v.recoveryWrappedPin ? h('button', {
+      class: 'btn',
+      'data-testid': 'vault-forgot-pin-btn',
+      onclick: () => { m.close(); openRecoverWithKeyModal(onChanged); },
+    }, t7('vaultForgotPin')) : null,
     h('div', { class: 'row end' },
-      h('button', { class: 'btn', onclick: () => m.close() }, 'Otkaži'),
+      h('button', { class: 'btn', onclick: () => m.close() }, t7('cancel')),
       h('button', { class: 'btn primary', 'data-testid': 'vault-unlock-btn', onclick: async () => {
         if (await verifyVaultPin(pinInput.value.trim())) {
-          toast('Sef otključan 🔓');
           m.close();
           onChanged();
         } else {
-          status.textContent = 'Pogrešan PIN. Pokušaj ponovo.';
+          status.textContent = t7('vaultWrongPin');
           status.className = 'error';
           pinInput.value = '';
           pinInput.focus();
         }
-      } }, 'Otključaj'),
+      } }, t7('vaultUnlock')),
     ),
-  ));
+  ), { onClose: () => setSecureScreen(false) });
   setTimeout(() => pinInput.focus(), 50);
 }

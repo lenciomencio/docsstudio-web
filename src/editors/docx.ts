@@ -1,3 +1,4 @@
+import { printDocument } from '../android';
 import { tr as tr6 } from '../i18n6';
 import mammoth from 'mammoth';
 import { t } from '../i18n';
@@ -454,7 +455,8 @@ export function mount(root: HTMLElement, state: { html: string }, api: EditorApi
     const prev = v.data as any;
     if (typeof prev?.html === 'string') { page.innerHTML = prev.html; save(); }
   }) }, tr6('versions'));
-  root.append(topbar(api, [...aiCtrl.buttons, deadlinesBtn, behoerdenBtn, giroBtn, verBtn, exportBtn]), toolbar, findBar, h('div', { class: 'doc-scroll' }, page), status);
+  const printBtn = h('button', { class: 'icon-btn', title: 'Print', 'aria-label': 'Print', 'data-testid': 'docx-print-btn', onclick: () => printDocument(api.meta.name) }, '🖨️');
+  root.append(topbar(api, [...aiCtrl.buttons, deadlinesBtn, behoerdenBtn, giroBtn, verBtn, printBtn, exportBtn]), toolbar, findBar, h('div', { class: 'doc-scroll' }, page), status);
   status.textContent = t('wordsAuto', { n: wordCount() });
   if (!state.html || state.html.length < 80) setTimeout(() => { page.focus(); }, 100);
   void toast;

@@ -4,6 +4,7 @@ import * as XLSX from 'xlsx';
 import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 import { h, modal, toast } from '../ui';
 import { download } from '../share';
+import { t7 } from '../i18n7';
 import { toWinAnsi } from './behoerden';
 
 export const ARBEITSZEIT_STORAGE_KEY = 'ds_arbeitszeit_v1';
@@ -238,6 +239,59 @@ export async function exportShiftsToPdf(shifts: ShiftEntry[], summary: MonthlyWo
   return new Uint8Array(await doc.save());
 }
 
+
+export const SHIFT_PRESETS_KEY = 'ds_arbeitszeit_presets_v1';
+
+export interface ShiftPreset {
+  id: string;
+  label: string;
+  startTime: string;
+  endTime: string;
+  breakMin: number;
+  type: ShiftType;
+}
+
+export const BUILT_IN_SHIFT_PRESETS: readonly ShiftPreset[] = [
+  { id: 'night', label: '22:00 → 06:00', startTime: '22:00', endTime: '06:00', breakMin: 30, type: 'nocna' },
+  { id: 'day', label: '08:00 → 16:30', startTime: '08:00', endTime: '16:30', breakMin: 30, type: 'dnevna' },
+  { id: 'sat', label: '08:00 → 14:00', startTime: '08:00', endTime: '14:00', breakMin: 15, type: 'vikend_praznik' },
+];
+
+export function loadShiftPresets(
+  storage: Pick<Storage, 'getItem'> | undefined = typeof localStorage !== 'undefined' ? localStorage : undefined,
+): ShiftPreset[] {
+  if (!storage) return [];
+  try {
+    const raw = storage.getItem(SHIFT_PRESETS_KEY);
+    return raw ? JSON.parse(raw) : [];
+  } catch { return []; }
+}
+
+export function saveShiftPreset(
+  preset: Omit<ShiftPreset, 'id'>,
+  storage: Pick<Storage, 'getItem' | 'setItem'> | undefined = typeof localStorage !== 'undefined' ? localStorage : undefined,
+): ShiftPreset {
+  const list = loadShiftPresets(storage);
+  const created: ShiftPreset = { id: 'sp-' + Date.now() + '-' + Math.random().toString(36).slice(2, 5), ...preset };
+  list.push(created);
+  storage?.setItem(SHIFT_PRESETS_KEY, JSON.stringify(list));
+  return created;
+}
+
+export function exportShiftsToCsv(shifts: ShiftEntry[], summary: MonthlyWorkSummary): string {
+  const esc = (v: string | number | undefined) => {
+    const s = String(v ?? '');
+    return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+  };
+  const monthShifts = shifts.filter(s => s.dateISO.startsWith(summary.month)).sort((a, b) => a.dateISO.localeCompare(b.dateISO));
+  const rows = [['Date', 'Start', 'End', 'BreakMin', 'NetHours', 'Type', 'Note'].join(',')];
+  for (const s of monthShifts) {
+    rows.push([esc(s.dateISO), esc(s.startTime), esc(s.endTime), esc(s.breakMin), esc(calcShiftNetHours(s.startTime, s.endTime, s.breakMin)), esc(s.type), esc(s.note || '')].join(','));
+  }
+  rows.push(['TOTAL', '', '', '', esc(summary.totalHours), `Night:${summary.nightHours}h`, `OT:${summary.overtimeHours}h`].join(','));
+  return rows.join('\n');
+}
+
 export function openArbeitszeitModal() {
   const today = new Date();
   let activeMonth = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}`;
@@ -245,6 +299,7 @@ export function openArbeitszeitModal() {
 
   const wrap = h('div', { class: 'v6-modal', 'data-testid': 'arbeitszeit-modal' });
   const contentEl = h('div', { class: 'v6-list' });
+  const presetsBar = h('div', { class: 'row wrap', style: { gap: '6px' }, 'data-testid': 'az-presets-bar' });
 
   const monthIn = h('input', {
     class: 'v6-input',
@@ -258,7 +313,6 @@ export function openArbeitszeitModal() {
     class: 'v6-input',
     type: 'number',
     value: String(targetHours),
-    title: 'Mjesečna norma sati',
     style: { width: '90px' },
     onchange: () => { targetHours = Math.max(0, Number(targetIn.value) || 160); render(); },
   }) as HTMLInputElement;
@@ -266,9 +320,9 @@ export function openArbeitszeitModal() {
   const dateIn = h('input', { class: 'v6-input', type: 'date', value: today.toISOString().slice(0, 10), 'data-testid': 'az-date-in' }) as HTMLInputElement;
   const startIn = h('input', { class: 'v6-input', type: 'time', value: '22:00', 'data-testid': 'az-start-in' }) as HTMLInputElement;
   const endIn = h('input', { class: 'v6-input', type: 'time', value: '06:00', 'data-testid': 'az-end-in' }) as HTMLInputElement;
-  const breakIn = h('input', { class: 'v6-input', type: 'number', value: '30', placeholder: 'Pauza (min)', 'data-testid': 'az-break-in' }) as HTMLInputElement;
+  const breakIn = h('input', { class: 'v6-input', type: 'number', value: '30', placeholder: 'min', 'data-testid': 'az-break-in' }) as HTMLInputElement;
   const typeSel = h('select', { class: 'tts-select', 'data-testid': 'az-type-sel' },
-    ...SHIFT_TYPES.map(st => h('option', { value: st.value, selected: st.value === 'nocna' }, st.label)),
+    ...SHIFT_TYPES.map(st => h('option', { value: st.value, selected: st.value === 'nocna' }, t7(('azShift_' + st.value) as 'azShift_dnevna'))),
   ) as HTMLSelectElement;
 
   const repTotalIn = h('input', { class: 'v6-input', type: 'number', step: '0.5', placeholder: 'Gesamtstunden', 'data-testid': 'az-rep-total' }) as HTMLInputElement;
@@ -276,16 +330,43 @@ export function openArbeitszeitModal() {
   const repOtIn = h('input', { class: 'v6-input', type: 'number', step: '0.5', placeholder: 'Überstunden', 'data-testid': 'az-rep-ot' }) as HTMLInputElement;
   const diffResultEl = h('div', { 'data-testid': 'az-diff-result' });
 
+  const applyPreset = (p: ShiftPreset) => {
+    startIn.value = p.startTime;
+    endIn.value = p.endTime;
+    breakIn.value = String(p.breakMin);
+    typeSel.value = p.type;
+  };
+
+  const renderPresets = () => {
+    const custom = loadShiftPresets();
+    presetsBar.replaceChildren(
+      h('button', { class: 'btn', 'data-testid': 'az-preset-night', onclick: () => applyPreset(BUILT_IN_SHIFT_PRESETS[0]) }, t7('azPresetNight')),
+      h('button', { class: 'btn', 'data-testid': 'az-preset-day', onclick: () => applyPreset(BUILT_IN_SHIFT_PRESETS[1]) }, t7('azPresetDay')),
+      h('button', { class: 'btn', 'data-testid': 'az-preset-sat', onclick: () => applyPreset(BUILT_IN_SHIFT_PRESETS[2]) }, t7('azPresetSat')),
+      ...custom.map(p => h('button', { class: 'btn', onclick: () => applyPreset(p) }, '⭐ ' + p.label)),
+      h('button', {
+        class: 'btn',
+        'data-testid': 'az-save-preset',
+        onclick: () => {
+          const lbl = `${startIn.value} → ${endIn.value}`;
+          saveShiftPreset({ label: lbl, startTime: startIn.value, endTime: endIn.value, breakMin: Number(breakIn.value) || 0, type: typeSel.value as ShiftType });
+          toast(t7('save') + ' ✓', 1500);
+          renderPresets();
+        },
+      }, t7('azSavePreset')),
+    );
+  };
+
   const render = () => {
     const all = loadShifts();
     const sum = summarizeMonth(all, activeMonth, targetHours);
     const monthShifts = all.filter(s => s.dateISO.startsWith(activeMonth)).sort((a, b) => b.dateISO.localeCompare(a.dateISO));
 
     const kpis = h('div', { class: 'v6-kpi-grid', 'data-testid': 'az-kpis' },
-      h('div', { class: 'v6-kpi' }, h('small', { class: 'muted' }, 'Ukupno sati'), h('strong', {}, sum.totalHours + ' h')),
-      h('div', { class: 'v6-kpi' }, h('small', { class: 'muted' }, 'Noćni sati'), h('strong', {}, sum.nightHours + ' h')),
-      h('div', { class: 'v6-kpi' }, h('small', { class: 'muted' }, 'Vikend / Praznik'), h('strong', {}, sum.weekendHours + ' h')),
-      h('div', { class: 'v6-kpi' }, h('small', { class: 'muted' }, 'Prekovremeni'), h('strong', {}, sum.overtimeHours + ' h')),
+      h('div', { class: 'v6-kpi' }, h('small', { class: 'muted' }, t7('azTotalHours')), h('strong', {}, sum.totalHours + ' h')),
+      h('div', { class: 'v6-kpi' }, h('small', { class: 'muted' }, t7('azNightHours')), h('strong', {}, sum.nightHours + ' h')),
+      h('div', { class: 'v6-kpi' }, h('small', { class: 'muted' }, t7('azWeekendHours')), h('strong', {}, sum.weekendHours + ' h')),
+      h('div', { class: 'v6-kpi' }, h('small', { class: 'muted' }, t7('azOvertime')), h('strong', {}, sum.overtimeHours + ' h')),
     );
 
     const exportRow = h('div', { class: 'v6-card-actions' },
@@ -294,30 +375,39 @@ export function openArbeitszeitModal() {
         'data-testid': 'az-export-pdf',
         onclick: async () => {
           const bytes = await exportShiftsToPdf(all, sum);
-          download(new Blob([bytes as BlobPart], { type: 'application/pdf' }), `Radni_sati_${sum.month}.pdf`);
-          toast('Izvezen PDF izvještaj radnih sati ✓');
+          download(new Blob([bytes as BlobPart], { type: 'application/pdf' }), `Arbeitszeit_${sum.month}.pdf`);
+          toast('PDF ✓');
         },
-      }, '📄 Izvezi PDF'),
+      }, t7('exportPdf')),
       h('button', {
         class: 'btn',
         'data-testid': 'az-export-xlsx',
-        onclick: async () => {
+        onclick: () => {
           const bytes = exportShiftsToXlsx(all, sum);
-          download(new Blob([bytes as BlobPart], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), `Radni_sati_${sum.month}.xlsx`);
-          toast('Izvezen Excel (.xlsx) izvještaj ✓');
+          download(new Blob([bytes as BlobPart], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), `Arbeitszeit_${sum.month}.xlsx`);
+          toast('XLSX ✓');
         },
-      }, '📊 Izvezi Excel'),
+      }, t7('exportXlsx')),
+      h('button', {
+        class: 'btn',
+        'data-testid': 'az-export-csv',
+        onclick: () => {
+          const csv = exportShiftsToCsv(all, sum);
+          download(new Blob([csv], { type: 'text/csv;charset=utf-8' }), `Arbeitszeit_${sum.month}.csv`);
+          toast('CSV ✓');
+        },
+      }, t7('exportCsv')),
     );
 
     const listNodes = monthShifts.length
       ? monthShifts.map(s => h('div', { class: 'v6-subrow', 'data-testid': 'az-shift-row' },
-          h('span', {}, `${s.dateISO} · ${s.startTime}–${s.endTime} (-${s.breakMin}m) = ${calcShiftNetHours(s.startTime, s.endTime, s.breakMin)}h · ${SHIFT_TYPES.find(t => t.value === s.type)?.label || s.type}`),
+          h('span', {}, `${s.dateISO} · ${s.startTime}–${s.endTime} (-${s.breakMin}m) · ${calcShiftNetHours(s.startTime, s.endTime, s.breakMin)}h · ${t7(('azShift_' + s.type) as 'azShift_dnevna')}`),
           h('button', { class: 'btn', onclick: () => { deleteShift(s.id); render(); } }, '🗑'),
         ))
-      : [h('p', { class: 'muted' }, 'Nema unesenih smjena za ' + activeMonth + '.')];
+      : [h('p', { class: 'muted' }, t7('azEmpty'))];
 
     const compareCard = h('div', { class: 'v6-card' },
-      h('strong', {}, 'Poređenje sa Lohnabrechnung obračunom'),
+      h('strong', {}, t7('azCompareTitle')),
       h('div', { class: 'v6-form-grid' }, repTotalIn, repNightIn, repOtIn),
       h('button', {
         class: 'btn primary',
@@ -334,14 +424,14 @@ export function openArbeitszeitModal() {
             ),
           );
         },
-      }, '🔍 Uporedi sa Lohnabrechnung'),
+      }, t7('azCompareBtn')),
       diffResultEl,
     );
 
     contentEl.replaceChildren(
       kpis,
       exportRow,
-      h('div', { class: 'v6-card' }, h('strong', {}, `Smjene za ${activeMonth} (${monthShifts.length})`), ...listNodes),
+      h('div', { class: 'v6-card' }, h('strong', {}, `${t7('azShiftsFor')} ${activeMonth} (${monthShifts.length})`), ...listNodes),
       compareCard,
     );
   };
@@ -350,7 +440,7 @@ export function openArbeitszeitModal() {
     class: 'btn primary',
     'data-testid': 'az-add-btn',
     onclick: () => {
-      if (!dateIn.value) { toast('Izaberi datum smjene.'); return; }
+      if (!dateIn.value) return;
       addShift({
         dateISO: dateIn.value,
         startTime: startIn.value || '22:00',
@@ -360,21 +450,24 @@ export function openArbeitszeitModal() {
       });
       activeMonth = dateIn.value.slice(0, 7);
       monthIn.value = activeMonth;
-      toast('Smjena dodata ✓');
+      toast('✓');
       render();
     },
-  }, '➕ Dodaj smjenu');
+  }, t7('azAddShift'));
 
   const formCard = h('div', { class: 'v6-card' },
     h('div', { class: 'v6-card-head' },
-      h('strong', {}, 'Nova smjena (podržava noćne 22:00 → 06:00)'),
+      h('strong', {}, t7('azNewShift')),
       h('div', { style: { display: 'flex', gap: '6px', alignItems: 'center' } }, monthIn, targetIn),
     ),
+    h('small', { class: 'muted' }, t7('azPresetsTitle')),
+    presetsBar,
     h('div', { class: 'v6-form-grid' }, dateIn, startIn, endIn, breakIn, typeSel),
     addShiftBtn,
   );
 
   wrap.append(formCard, contentEl);
-  modal('⏱️ Radni sati (Arbeitszeit)', wrap, { wide: true });
+  modal(t7('azTitle'), wrap, { wide: true });
+  renderPresets();
   render();
 }

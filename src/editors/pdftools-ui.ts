@@ -1,6 +1,7 @@
 // The 🧰 PDF tools panel: document-wide operations (watermark, page numbers, crop, compress, password,
 // OCR, redaction, conversions, print). Everything runs on the device.
 import { t as tr, getLang } from '../i18n';
+import { t7 } from '../i18n7';
 import * as pdfjs from 'pdfjs-dist/legacy/build/pdf.mjs';
 import { h, modal, toast, pickFile, readAsDataURL, loadImageScaled, fmtSize } from '../ui';
 import { exportFile, safeName } from '../share';
@@ -113,7 +114,7 @@ export function openToolsPanel(ctx: PdfCtx) {
   const m = modal(tr('pdfTools'), h('div', { class: 'stack', 'data-testid': 'tools-panel' },
     group(tr('grpProtect'),
       item('⬛', tr('applyRedactions') + (n ? ' (' + n + ')' : ''), tr('applyRedactionsHint'), 'tool-apply-redactions', () => applyRedactions(ctx)),
-      item('🧹', 'Podijeli čisto (bez metapodataka)', 'Trajno briše autora, naslov, datume i XMP metapodatke prije slanja', 'tool-clean-share', async () => {
+      item('🧹', t7('shareCleanTitle'), 'Author, Title, Dates & XMP', 'tool-clean-share', async () => {
         if (ctx.pendingRedactions() && !(await applyRedactions(ctx))) return;
         exportFile(ctx.name() + '-cisto', 'pdf', async () => {
           const clean = await stripPdfMetadata(await ctx.bakeAll());

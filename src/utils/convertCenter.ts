@@ -2,6 +2,7 @@
 import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 import * as mammoth from 'mammoth';
 import { h, modal, toast, pickFile } from '../ui';
+import { t7 } from '../i18n7';
 import { download } from '../share';
 const saveConverted = (bytes: Uint8Array, filename: string, mime: string) => download(new Blob([bytes as BlobPart], { type: mime }), filename);
 import { blocksToDocx, type Block } from '../core/docmodel';
@@ -321,7 +322,7 @@ export function openConvertCenterModal() {
   ];
 
   const wrap = h('div', { class: 'v6-modal', 'data-testid': 'convert-center-modal' },
-    h('div', { class: 'v6-alert info' }, '🔄 Sve konverzije rade 100% offline na uređaju. Originalni fajl ostaje netaknut. Kod složenog preloma PDF/Word fajlova izgled se može pojednostaviti.'),
+    h('div', { class: 'v6-alert info' }, t7('convDesc')),
     h('div', { class: 'v6-convert-grid' },
       ...routes.map(r => h('button', {
         class: 'v6-convert-card',
@@ -343,5 +344,5 @@ export function openConvertCenterModal() {
     ),
   );
 
-  modal('🔄 Convert Center', wrap, { wide: true });
+  modal(t7('convTitle'), wrap, { wide: true });
 }

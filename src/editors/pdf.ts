@@ -3,7 +3,7 @@ import { t as tr } from '../i18n';
 import * as pdfjs from 'pdfjs-dist/legacy/build/pdf.mjs';
 import workerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
 import { h, s, debounce, modal, ask, toast, pickFile, confirmBox, choose, readAsDataURL, loadImageScaled, registerReader, unregisterReader, closeAllOverlays } from '../ui';
-import { bridge } from '../android';
+import { bridge, printDocument } from '../android';
 import { topbar } from './common';
 import { exportFile, safeName } from '../share';
 import { attachAiControls } from '../ai/panel';
@@ -202,7 +202,8 @@ export function mount(root: HTMLElement, state: State, api: EditorApi) {
       bytes: await bakeAll(),
     }),
   });
-  root.append(topbar(api, [...aiCtrl.buttons, formBtn, pagesBtn, toolsBtn, exportBtn]), viewbar, searchBar, banner, scroll, bottom);
+  const printBtn = h('button', { class: 'icon-btn', title: 'Print', 'aria-label': 'Print', 'data-testid': 'pdf-print-btn', onclick: () => printDocument(api.meta.name) }, '🖨️');
+  root.append(topbar(api, [...aiCtrl.buttons, formBtn, pagesBtn, toolsBtn, printBtn, exportBtn]), viewbar, searchBar, banner, scroll, bottom);
   document.body.append(selBar, annotBar);
 
   interface PageView { ref: PRef; el: HTMLElement; canvas: HTMLCanvasElement; svg: SVGSVGElement; text: HTMLElement; hl: HTMLElement; links: HTMLElement; dw: number; dh: number; rendered: number; textRendered: number; done?: Promise<void>; task?: pdfjs.RenderTask; textTask?: pdfjs.TextLayer }

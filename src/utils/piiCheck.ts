@@ -1,5 +1,6 @@
-// Offline Pre-Share Sensitive Data (PII) Check: warns about IBAN, Steuer-ID, address, email, phone before sharing.
+// Offline Pre-Share & Pre-AI Sensitive Data (PII) Check + Auto-Redaction.
 import { h, modal } from '../ui';
+import { t7 } from '../i18n7';
 
 export type PiiKind = 'iban' | 'taxId' | 'email' | 'phone' | 'address';
 
@@ -8,6 +9,12 @@ export interface PiiFinding {
   label: string;
   masked: string;
   raw: string;
+}
+
+export interface RedactPiiResult {
+  redacted: string;
+  count: number;
+  counts: { iban: number; steuerId: number; email: number; phone: number };
 }
 
 function maskVal(val: string, keepStart = 4, keepEnd = 3): string {
@@ -43,14 +50,14 @@ export function scanPii(text: string): PiiFinding[] {
   while ((m = taxRe.exec(text)) !== null) {
     const digits = m[1].replace(/\s+/g, '');
     if (digits.length === 11) {
-      add('taxId', 'Steuer-ID / Poreski ID', m[1].trim(), maskVal(digits, 2, 3));
+      add('taxId', 'Steuer-ID', m[1].trim(), maskVal(digits, 2, 3));
     }
   }
 
   // 3) Email
   const emailRe = /\b([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})\b/g;
   while ((m = emailRe.exec(text)) !== null) {
-    add('email', 'Email adresa', m[1], maskVal(m[1], 3, 6));
+    add('email', 'Email', m[1], maskVal(m[1], 3, 6));
   }
 
   // 4) Phone numbers (+49, +381, +387, +385, 01xx)
@@ -58,22 +65,79 @@ export function scanPii(text: string): PiiFinding[] {
   while ((m = phoneRe.exec(text)) !== null) {
     const digits = m[0].replace(/\D/g, '');
     if (digits.length >= 9 && digits.length <= 15) {
-      add('phone', 'Broj telefona', m[0].trim(), maskVal(m[0].trim(), 4, 3));
+      add('phone', 'Phone', m[0].trim(), maskVal(m[0].trim(), 4, 3));
     }
   }
 
-  // 5) German postal code + city or Street + house number
+  // 5) German street + house number
   const addrRe = /\b([A-ZÄÖÜ][a-zäöüß-]+(?:straße|strasse|str\.|weg|platz|allee|gasse)\s+\d+[a-zA-Z]?)\b/gi;
   while ((m = addrRe.exec(text)) !== null) {
-    add('address', 'Adresa', m[1].trim(), maskVal(m[1].trim(), 5, 2));
+    add('address', 'Address', m[1].trim(), maskVal(m[1].trim(), 5, 2));
   }
 
   return findings;
 }
 
 /**
+ * v7.0: Auto-redacts IBAN, German Steuer-ID (11 digits), email addresses, and phone numbers
+ * into [IBAN], [STEUER-ID], [EMAIL], [PHONE] before sending text to an online AI provider.
+ */
+export function redactPiiText(text: string): RedactPiiResult {
+  const counts = { iban: 0, steuerId: 0, email: 0, phone: 0 };
+  if (!text) return { redacted: '', count: 0, counts };
+
+  let out = text;
+
+  // 1) IBAN
+  out = out.replace(/\b([A-Z]{2}\d{2}(?:[\s-]?[0-9A-Z]{4}){3,7}(?:[\s-]?[0-9A-Z]{1,4})?)\b/g, (full) => {
+    const compact = full.replace(/[\s-]+/g, '');
+    if (compact.length >= 15 && compact.length <= 34 && /\d{8}/.test(compact)) {
+      counts.iban++;
+      return '[IBAN]';
+    }
+    return full;
+  });
+
+  // 2) German Steuer-ID (11 digits, either labelled or standalone 2+3+3+3 / 11 digits)
+  out = out.replace(
+    /((?:steuer[\s-]*id(?:entifikationsnummer)?|idnr\.?|tin|poreski\s*id)[^\d]{0,20})(\d[\d\s]{9,13}\d)/gi,
+    (full, prefix, num) => {
+      const digits = String(num).replace(/\s+/g, '');
+      if (digits.length === 11) {
+        counts.steuerId++;
+        return prefix + '[STEUER-ID]';
+      }
+      return full;
+    },
+  );
+  // Standalone 11-digit German Steuer-ID format (e.g. 28 078 436 594 or 28078436594)
+  out = out.replace(/\b(\d{2}\s\d{3}\s\d{3}\s\d{3})\b/g, () => {
+    counts.steuerId++;
+    return '[STEUER-ID]';
+  });
+
+  // 3) Email
+  out = out.replace(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, () => {
+    counts.email++;
+    return '[EMAIL]';
+  });
+
+  // 4) Phone numbers
+  out = out.replace(/(?:\+(?:49|43|41|381|387|385|386)|01[567]\d)[\s./-]?(?:\d[\s./-]?){6,11}\d/g, (full) => {
+    const digits = full.replace(/\D/g, '');
+    if (digits.length >= 9 && digits.length <= 15) {
+      counts.phone++;
+      return '[PHONE]';
+    }
+    return full;
+  });
+
+  const count = counts.iban + counts.steuerId + counts.email + counts.phone;
+  return { redacted: out, count, counts };
+}
+
+/**
  * Checks document text for sensitive personal data before sharing/exporting.
- * If findings exist, shows a clear Serbian warning modal with Redact / Clean Share / Continue choices.
  */
 export function confirmShareWithPiiCheck(
   text: string,
@@ -99,17 +163,16 @@ export function confirmShareWithPiiCheck(
   );
 
   const actions = h('div', { class: 'row wrap end' });
-  const m = modal('🛡️ Provjera osjetljivih podataka prije slanja', h('div', { class: 'stack', 'data-testid': 'pii-warning-modal' },
-    h('p', { style: { margin: '0' } }, 'U dokumentu su pronađeni osjetljivi lični podaci (' + findings.length + '). Želiš li da ih zacrniš prije slanja?'),
+  const m = modal('🛡️ ' + t7('aiMaskDetected') + ' (' + findings.length + ')', h('div', { class: 'stack', 'data-testid': 'pii-warning-modal' },
     list,
     actions,
   ));
 
   if (cbs.onRedact) {
-    actions.appendChild(h('button', { class: 'btn primary', 'data-testid': 'pii-redact-btn', onclick: () => { m.close(); cbs.onRedact!(); } }, '⬛ Zacrni podatke'));
+    actions.appendChild(h('button', { class: 'btn primary', 'data-testid': 'pii-redact-btn', onclick: () => { m.close(); cbs.onRedact!(); } }, '⬛ Redact'));
   }
   if (cbs.onCleanShare) {
-    actions.appendChild(h('button', { class: 'btn', 'data-testid': 'pii-clean-btn', onclick: () => { m.close(); cbs.onCleanShare!(); } }, '🛡️ Podijeli bez metapodataka'));
+    actions.appendChild(h('button', { class: 'btn', 'data-testid': 'pii-clean-btn', onclick: () => { m.close(); cbs.onCleanShare!(); } }, t7('shareCleanTitle')));
   }
-  actions.appendChild(h('button', { class: 'btn', 'data-testid': 'pii-continue-btn', onclick: () => { m.close(); cbs.onContinue(); } }, 'Nastavi slanje'));
+  actions.appendChild(h('button', { class: 'btn', 'data-testid': 'pii-continue-btn', onclick: () => { m.close(); cbs.onContinue(); } }, 'OK'));
 }

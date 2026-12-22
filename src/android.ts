@@ -30,10 +30,41 @@ export interface AndroidBridge {
   startWifiTransfer?(): string;
   stopWifiTransfer?(): void;
   getWifiTransferStatus?(): string;
+  /** v7.0+: Android FLAG_SECURE screenshot/recents protection for PIN Vault & Digital Wallet */
+  setSecureScreen?(enabled: boolean): void;
+  /** v7.0+: Native Android PrintManager printing from the WebView */
+  printCurrentPage?(jobName: string): void;
 }
 
 export const bridge: AndroidBridge | undefined = typeof window !== 'undefined' ? (window as any).DocsAndroid : undefined;
 export const isAndroid = !!bridge;
+
+let secureScreenRefs = 0;
+
+/** Reference-counted wrapper around Android FLAG_SECURE so nested Vault/Wallet modals never clear early. */
+export function setSecureScreen(enabled: boolean): void {
+  if (enabled) {
+    secureScreenRefs++;
+    if (secureScreenRefs === 1) {
+      try { bridge?.setSecureScreen?.(true); } catch { /* ignore */ }
+    }
+  } else {
+    secureScreenRefs = Math.max(0, secureScreenRefs - 1);
+    if (secureScreenRefs === 0) {
+      try { bridge?.setSecureScreen?.(false); } catch { /* ignore */ }
+    }
+  }
+}
+
+/** Triggers native Android PrintManager when inside the Android app, or window.print() on Web. */
+export function printDocument(jobName = 'DocsStudio'): void {
+  if (bridge?.printCurrentPage) {
+    try { bridge.printCurrentPage(jobName); return; } catch { /* fallback below */ }
+  }
+  if (typeof window !== 'undefined' && typeof window.print === 'function') {
+    window.print();
+  }
+}
 
 export function bytesToBase64(bytes: Uint8Array): string {
   let s = '';
@@ -41,6 +72,7 @@ export function bytesToBase64(bytes: Uint8Array): string {
   for (let i = 0; i < bytes.length; i += CH) s += String.fromCharCode.apply(null, bytes.subarray(i, i + CH) as unknown as number[]);
   return btoa(s);
 }
+
 export function base64ToBytes(b64: string): Uint8Array {
   const bin = atob(b64);
   const out = new Uint8Array(bin.length);

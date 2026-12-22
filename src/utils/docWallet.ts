@@ -1,6 +1,42 @@
 // Digitalni novčanik dokumenata: encrypted personal & family ID/contract cards + 90/60/30-day expiry alerts.
 import { h, modal, toast, confirmBox } from '../ui';
 import { listRecent } from '../store';
+import { setSecureScreen } from '../android';
+import { t7 } from '../i18n7';
+import { getLang } from '../i18n';
+
+const WALLET_TYPE_EN: Record<string, string> = {
+  'Pasoš': 'Passport', 'Lična karta': 'ID Card', 'Aufenthaltstitel': 'Residence Permit',
+  'Vozačka dozvola': 'Driver License', 'Gesundheitskarte': 'Health Card',
+  'Sozialversicherungsausweis': 'Social Security Card', 'Steuer-ID': 'Tax ID (Steuer-ID)',
+  'Potvrda o prebivalištu': 'Address Registration', 'Diplome i certifikati': 'Diplomas & Certificates',
+  'Ugovori o radu': 'Employment Contracts', 'Ostalo': 'Other',
+};
+const WALLET_TYPE_DE: Record<string, string> = {
+  'Pasoš': 'Reisepass', 'Lična karta': 'Personalausweis', 'Aufenthaltstitel': 'Aufenthaltstitel',
+  'Vozačka dozvola': 'Führerschein', 'Gesundheitskarte': 'Gesundheitskarte',
+  'Sozialversicherungsausweis': 'Sozialversicherungsausweis', 'Steuer-ID': 'Steuer-ID',
+  'Potvrda o prebivalištu': 'Meldebescheinigung', 'Diplome i certifikati': 'Zeugnisse & Zertifikate',
+  'Ugovori o radu': 'Arbeitsverträge', 'Ostalo': 'Sonstiges',
+};
+const FAMILY_EN: Record<string, string> = {
+  'Moji dokumenti': 'My Documents', 'Partner': 'Partner', 'Djeca': 'Children', 'Roditelji': 'Parents', 'Zajednički': 'Shared',
+};
+const FAMILY_DE: Record<string, string> = {
+  'Moji dokumenti': 'Meine Dokumente', 'Partner': 'Partner', 'Djeca': 'Kinder', 'Roditelji': 'Eltern', 'Zajednički': 'Gemeinsam',
+};
+function trWalletType(tp: string): string {
+  const l = getLang();
+  if (l === 'de') return WALLET_TYPE_DE[tp] || tp;
+  if (l === 'sr' || l === 'sr-Cyrl' || l === 'bs' || l === 'hr') return tp;
+  return WALLET_TYPE_EN[tp] || tp;
+}
+function trFamily(g: string): string {
+  const l = getLang();
+  if (l === 'de') return FAMILY_DE[g] || g;
+  if (l === 'sr' || l === 'sr-Cyrl' || l === 'bs' || l === 'hr') return g;
+  return FAMILY_EN[g] || g;
+}
 import { encryptJson, decryptJson, isEncryptedBlob } from './crypto';
 import { loadVault, getActiveVaultPin } from '../core/vault';
 import { generateIcs } from './deadlines';
@@ -177,11 +213,11 @@ function downloadIcsText(ics: string, filename: string) {
 }
 
 export async function openDocWalletModal(onOpenDoc?: (id: string) => void, onChanged?: () => void) {
-  const vaultExists = Boolean(loadVault());
+  setSecureScreen(true);
   const locked = isWalletEncrypted() && !getActiveVaultPin();
   const localDocs = await listRecent();
   let cards = locked ? [] : await loadWalletCards();
-  let activeGroup: FamilyGroup | 'Sve' = 'Sve';
+  let activeGroup: FamilyGroup | 'ALL' = 'ALL';
 
   const wrap = h('div', { class: 'v6-modal', 'data-testid': 'doc-wallet-modal' });
   const listEl = h('div', { class: 'v6-list' });
@@ -189,33 +225,36 @@ export async function openDocWalletModal(onOpenDoc?: (id: string) => void, onCha
 
   const render = () => {
     filterEl.replaceChildren(
-      ...(['Sve', ...FAMILY_GROUPS] as const).map(grp => h('button', {
+      ...(['ALL', ...FAMILY_GROUPS] as const).map(grp => h('button', {
         class: 'btn v6-tab' + (activeGroup === grp ? ' primary' : ''),
         onclick: () => { activeGroup = grp; render(); },
-      }, grp)),
+      }, grp === 'ALL' ? t7('inboxAllStatuses') : trFamily(grp))),
     );
 
     if (locked) {
-      listEl.replaceChildren(h('div', { class: 'v6-alert warn' }, '🔒 Digitalni novčanik je šifrovan AES-256-GCM ključem. Prvo otključaj PIN Sef na početnom ekranu.'));
+      listEl.replaceChildren(h('div', { class: 'v6-alert warn' }, '🔒 ' + t7('vaultUnlockTitle')));
       return;
     }
 
-    const filtered = activeGroup === 'Sve' ? cards : cards.filter(c => c.ownerGroup === activeGroup);
+    const filtered = activeGroup === 'ALL' ? cards : cards.filter(c => c.ownerGroup === activeGroup);
     if (!filtered.length) {
-      listEl.replaceChildren(h('p', { class: 'muted' }, 'Još nema kartica u ovoj grupi. Dodaj pasoš, Aufenthaltstitel, ličnu kartu ili ugovor ispod.'));
+      listEl.replaceChildren(h('p', { class: 'muted' }, t7('walletEmpty')));
       return;
     }
 
     listEl.replaceChildren(...filtered.map(card => {
       const exp = getExpiryStatus(card.expiryDate);
+      const badgeLabel = exp.level === 'expired' ? t7('walletExpired')
+        : exp.level === 'urgent30' || exp.level === 'soon60' || exp.level === 'notice90' ? t7('walletExpiringSoon')
+        : t7('walletValid');
       return h('div', { class: 'v6-card', 'data-testid': 'wallet-card' },
         h('div', { class: 'v6-card-head' },
           h('strong', {}, `🪪 ${card.title} (${card.docType})`),
-          h('span', { class: 'v6-pill', style: { background: exp.color, color: '#fff' } }, exp.badge),
+          h('span', { class: 'v6-pill', style: { background: exp.color, color: '#fff' } }, badgeLabel),
         ),
         h('small', { class: 'muted' },
-          `Broj: ${card.docNumber || '—'} · Grupa: ${card.ownerGroup}`
-          + (card.expiryDate ? ` · Ističe: ${card.expiryDate}` : ''),
+          `${t7('walletNumber')}: ${card.docNumber || '—'} · ${card.ownerGroup}`
+          + (card.expiryDate ? ` · ${t7('walletExpiry')}: ${card.expiryDate}` : ''),
         ),
         card.notes ? h('div', { class: 'v6-hint' }, card.notes) : null,
         h('div', { class: 'v6-card-actions' },
@@ -224,18 +263,18 @@ export async function openDocWalletModal(onOpenDoc?: (id: string) => void, onCha
             'data-testid': 'wallet-ics-btn',
             onclick: () => {
               const ics = generateExpiryRemindersIcs(card);
-              downloadIcsText(ics, `Podsjetnik_${card.docType.replace(/\s+/g, '_')}.ics`);
-              toast('Izvezeni podsjetnici 90 / 60 / 30 dana (.ics) ✓', 2600);
+              downloadIcsText(ics, `Reminder_${card.docType.replace(/\s+/g, '_')}.ics`);
+              toast('90 / 60 / 30d .ics ✓', 2200);
             },
-          }, '📅 Podsjetnici 90/60/30d (.ics)') : null,
+          }, t7('walletAddIcs')) : null,
           card.linkedDocId && onOpenDoc ? h('button', {
             class: 'btn',
             onclick: () => { m.close(); onOpenDoc(card.linkedDocId!); },
-          }, '📄 Otvori fajl') : null,
+          }, '📄 ' + t7('open')) : null,
           h('button', {
             class: 'btn',
             onclick: async () => {
-              if (!await confirmBox('Obriši karticu', `Obrisati "${card.title}" iz Novčanika?`)) return;
+              if (!await confirmBox(t7('delete'), card.title)) return;
               cards = cards.filter(c => c.id !== card.id);
               await saveWalletCards(cards);
               onChanged?.();
@@ -247,18 +286,17 @@ export async function openDocWalletModal(onOpenDoc?: (id: string) => void, onCha
     }));
   };
 
-  // Add new card form
-  const titleIn = h('input', { class: 'v6-input', placeholder: 'Naziv (npr. Pasoš BiH / Aufenthaltstitel)', 'data-testid': 'wallet-title-in' }) as HTMLInputElement;
+  const titleIn = h('input', { class: 'v6-input', placeholder: t7('walletDocType'), 'data-testid': 'wallet-title-in' }) as HTMLInputElement;
   const typeSel = h('select', { class: 'tts-select', 'data-testid': 'wallet-type-sel' },
-    ...WALLET_DOC_TYPES.map(tp => h('option', { value: tp }, tp)),
+    ...WALLET_DOC_TYPES.map(tp => h('option', { value: tp }, trWalletType(tp))),
   ) as HTMLSelectElement;
   const groupSel = h('select', { class: 'tts-select', 'data-testid': 'wallet-group-sel' },
-    ...FAMILY_GROUPS.map(g => h('option', { value: g }, g)),
+    ...FAMILY_GROUPS.map(g => h('option', { value: g }, trFamily(g))),
   ) as HTMLSelectElement;
-  const numIn = h('input', { class: 'v6-input', placeholder: 'Broj dokumenta / ID', 'data-testid': 'wallet-num-in' }) as HTMLInputElement;
-  const expIn = h('input', { class: 'v6-input', type: 'date', 'aria-label': 'Datum isteka', 'data-testid': 'wallet-exp-in' }) as HTMLInputElement;
+  const numIn = h('input', { class: 'v6-input', placeholder: t7('walletNumber'), 'data-testid': 'wallet-num-in' }) as HTMLInputElement;
+  const expIn = h('input', { class: 'v6-input', type: 'date', 'aria-label': t7('walletExpiry'), 'data-testid': 'wallet-exp-in' }) as HTMLInputElement;
   const linkSel = h('select', { class: 'tts-select' },
-    h('option', { value: '' }, '— Poveži lokalni fajl (opciono) —'),
+    h('option', { value: '' }, '— ' + t7('open') + ' —'),
     ...localDocs.map(d => h('option', { value: d.id }, d.name)),
   ) as HTMLSelectElement;
 
@@ -266,7 +304,7 @@ export async function openDocWalletModal(onOpenDoc?: (id: string) => void, onCha
     class: 'btn primary',
     'data-testid': 'wallet-add-btn',
     onclick: async () => {
-      if (locked) { toast('Prvo otključaj PIN Sef.', 2400); return; }
+      if (locked) { toast(t7('vaultUnlockTitle'), 2400); return; }
       const title = titleIn.value.trim() || typeSel.value;
       const card: WalletCard = {
         id: 'w_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
@@ -279,29 +317,26 @@ export async function openDocWalletModal(onOpenDoc?: (id: string) => void, onCha
         updatedAt: Date.now(),
       };
       cards = [card, ...cards];
-      const res = await saveWalletCards(cards);
+      await saveWalletCards(cards);
       titleIn.value = ''; numIn.value = ''; expIn.value = ''; linkSel.value = '';
-      toast(res.encrypted ? 'Kartica sačuvana i šifrovana (AES-256) 🔒' : 'Kartica sačuvana u Novčaniku ✓', 2400);
+      toast(t7('save') + ' ✓', 2000);
       onChanged?.();
       render();
     },
-  }, '➕ Dodaj dokument');
+  }, t7('walletAddCard'));
 
   const formCard = h('div', { class: 'v6-card' },
-    h('strong', {}, 'Dodaj lični ili porodični dokument'),
+    h('strong', {}, t7('walletAddCard')),
     h('div', { class: 'v6-form-grid' }, titleIn, typeSel, groupSel, numIn, expIn, linkSel),
     addBtn,
   );
 
   wrap.append(
-    h('div', { class: 'v6-alert info' },
-      '🔒 Privatna lokalna arhiva' + (vaultExists ? ' (šifrovana AES-256-GCM uz PIN Sef)' : ' (uključi PIN Sef za AES-256 šifrovanje)')
-      + '. Napomena: ovo je privatna arhiva, ne zvanični državni digitalni ID.',
-    ),
+    h('div', { class: 'v6-alert info' }, t7('walletEncryptedNote') + ' ' + t7('vaultSecureNote')),
     formCard,
     filterEl,
     listEl,
   );
-  const m = modal('🪪 Digitalni novčanik dokumenata', wrap, { wide: true });
+  const m = modal(t7('walletTitle'), wrap, { wide: true, onClose: () => setSecureScreen(false) });
   render();
 }

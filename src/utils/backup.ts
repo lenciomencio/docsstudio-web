@@ -1,3 +1,4 @@
+import { t7 } from '../i18n7';
 // AES-GCM 256-bit Password-Encrypted Local Backup (.dsbackup) Export & Import.
 import { h, modal, pickFile, toast } from '../ui';
 import { download } from '../share';
@@ -91,7 +92,7 @@ export function openBackupModal(onRestored: () => void) {
   const passIn = h('input', { class: 'input', type: 'password', placeholder: 'Šifra za zaštitu (min. 4 znaka)', 'data-testid': 'backup-pass' }) as HTMLInputElement;
   const status = h('p', { class: 'muted', style: { margin: '0' } }, 'AES-256-GCM šifrovanje na uređaju. Bez šifre niko ne može otvoriti fajl.');
 
-  const m = modal('💾 Šifrovana rezervna kopija (.dsbackup)', h('div', { class: 'stack' },
+  const m = modal(t7('backupTitle'), h('div', { class: 'stack' },
     h('label', { class: 'field' }, h('span', {}, 'Lozinka za šifrovanje / dešifrovanje'), passIn),
     status,
     h('div', { class: 'row wrap' },
