@@ -41,7 +41,9 @@ export const TYPE_INFO: Record<DocType, { label: string; icon: string; color: st
 };
 
 const app = document.getElementById('app')!;
-export const APP_VERSION = '4.2';
+import { IMG_EXT, buildLaunchFile, detectMagicFromBytes, mimeForImageExt } from './core/filedetect';
+
+export const APP_VERSION = '4.2.1';
 
 function langSwitch() {
   const sel = h('select', { class: 'lang-select', 'data-testid': 'lang-select', 'aria-label': t('language') },
@@ -69,8 +71,8 @@ async function newOf(type: DocType) {
   if (type === 'pdf') { const { blankPdf } = await import('./core/pdfops'); const b = await blankPdf(); return createDoc('pdf', t('defPdf'), { srcs: [b], pages: [{ src: 0, index: 0, rot: 0, key: newId() }], annots: {}, flatten: false }); }
 }
 
-const IMG_EXT = /^(jpe?g|png|webp|gif|bmp|heic|heif|avif)$/;
-const isImage = (f: File) => IMG_EXT.test((f.name.split('.').pop() || '').toLowerCase()) || f.type.startsWith('image/');
+const extOf = (name: string) => { const i = name.lastIndexOf('.'); return i > 0 ? name.slice(i + 1).toLowerCase() : ''; };
+const isImage = (f: File) => IMG_EXT.test(extOf(f.name)) || f.type.startsWith('image/');
 /** One or more photos/scans -> a new PDF (one page per image). */
 export async function importImages(files: File[]) {
   try {
@@ -88,12 +90,20 @@ export async function importFiles(files: File[]) {
   if (files[0]) return importFile(files[0]);
 }
 export async function importFile(file: File) {
-  const name = file.name.replace(/\.[^.]+$/, '');
-  const ext = (file.name.split('.').pop() || '').toLowerCase();
+  const name = file.name.replace(/\.[^.]+$/, '') || file.name;
+  const ext = extOf(file.name);
   let buf: Uint8Array = new Uint8Array(await file.arrayBuffer());
+  const detected = detectMagicFromBytes(buf);
+  const detectedImg = detected && detected.mime.startsWith('image/') ? detected : null;
   try {
-    if (IMG_EXT.test(ext) || file.type.startsWith('image/')) return importImages([file]);
-    if (ext === 'pdf' || file.type === 'application/pdf') {
+    if (IMG_EXT.test(ext) || file.type.startsWith('image/') || detectedImg) {
+      const imgMime = file.type.startsWith('image/') ? file.type : (detectedImg?.mime || mimeForImageExt(ext));
+      const imgFile = imgMime && imgMime !== file.type
+        ? new File([buf as BlobPart], file.name, { type: imgMime })
+        : file;
+      return importImages([imgFile]);
+    }
+    if (ext === 'pdf' || file.type === 'application/pdf' || detected?.ext === 'pdf') {
       const { PDFDocument } = await import('pdf-lib');
       const { unlockPdf } = await import('./editors/pdftools-ui');
       const unlocked = await unlockPdf(buf, file.name);
@@ -115,7 +125,7 @@ export async function importFile(file: File) {
       const { pptxToPres } = await import('./core/pptmodel');
       return createDoc('pptx', name, await pptxToPres(buf));
     }
-    if (ext === 'xml' || file.type === 'application/xml' || file.type === 'text/xml') {
+    if (ext === 'xml' || file.type === 'application/xml' || file.type === 'text/xml' || detected?.ext === 'xml') {
       const xmlText = new TextDecoder('utf-8', { fatal: false }).decode(buf);
       const { parseEInvoiceXml, openEInvoiceModal } = await import('./utils/einvoice');
       const inv = await parseEInvoiceXml(xmlText, false);
@@ -124,7 +134,7 @@ export async function importFile(file: File) {
       return;
     }
     if (ext === 'doc' || ext === 'ppt') toast(t('oldFormat', { ext }), 4000);
-    else toast(t('unsupportedType', { ext }), 3500);
+    else toast(t('unsupportedType', { ext: ext || file.type || '?' }), 3500);
   } catch (e) {
     console.error(e);
     toast(t('cannotOpen', { msg: (e as Error).message === 'INVALID_PPTX' ? t('invalidPptx') : (e as Error).message }), 4000);
@@ -507,7 +517,7 @@ async function androidBoot() {
       return;
     }
     const bytes = base64ToBytes(bridge.readLaunchFile());
-    const file = new File([bytes as BlobPart], (launch.name || 'file') + '.' + (launch.ext || 'xlsx'));
+    const file = buildLaunchFile(bytes, launch);
     await importFile(file);
     if (!/^#\/edit\//.test(location.hash) && !document.querySelector('body > .backdrop')) setTimeout(() => bridge!.close(), 2500);
     return;
