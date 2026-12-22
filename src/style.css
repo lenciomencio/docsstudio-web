@@ -406,3 +406,28 @@ html.android .pdf-page .textLayer, html.android .pdf-page .textLayer :is(span, b
 
 /* Desktop Drag & Drop highlight */
 .home.drop-active { outline: 3px dashed var(--accent); outline-offset: -10px; background: color-mix(in srgb, var(--accent-soft) 50%, var(--bg)); }
+
+/* === Phase 3 Pro Features (Diff, Tags, Vault, Split View) (v2.1) === */
+.diff-stats { display: flex; flex-wrap: wrap; gap: 8px; }
+.diff-pill { font-size: 12.5px; font-weight: 700; padding: 4px 10px; border-radius: 999px; background: var(--bg); border: 1px solid var(--line); }
+.diff-pill-add { background: rgba(22, 163, 74, .14); color: #15803d; border-color: rgba(22, 163, 74, .35); }
+.diff-pill-del { background: rgba(220, 38, 38, .12); color: #b91c1c; border-color: rgba(220, 38, 38, .35); }
+.diff-view { max-height: 46vh; overflow-y: auto; border: 1px solid var(--line); border-radius: 12px; background: var(--bg); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; }
+.diff-line { display: flex; gap: 8px; padding: 4px 10px; border-bottom: 1px solid color-mix(in srgb, var(--line) 50%, transparent); white-space: pre-wrap; word-break: break-word; }
+.diff-mark { flex: none; width: 14px; font-weight: 800; opacity: .75; }
+.diff-add { background: rgba(34, 197, 94, .16); }
+.diff-del { background: rgba(239, 68, 68, .14); text-decoration: line-through; opacity: .88; }
+
+.tag-bar { display: flex; gap: 6px; overflow-x: auto; padding: 2px 0 10px; }
+.tag-pill { flex: none; border: 1px solid var(--line); background: var(--panel); border-radius: 999px; padding: 5px 12px; font-size: 12.5px; font-weight: 600; cursor: pointer; }
+.tag-pill.on { background: var(--accent); color: #fff; border-color: var(--accent); }
+.doc-tag-badge { display: inline-block; margin-left: 6px; font-size: 11px; font-weight: 700; padding: 2px 7px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); vertical-align: middle; }
+
+.split-btn-desktop { display: none; }
+.split-pane { position: fixed; top: 0; right: 0; bottom: 0; width: 46vw; background: var(--panel); border-left: 2px solid var(--line); z-index: 40; display: flex; flex-direction: column; box-shadow: var(--shadow-md); }
+.split-pane-head { display: flex; align-items: center; justify-content: space-between; padding: 6px 12px; border-bottom: 1px solid var(--line); font-size: 13px; }
+.split-iframe { flex: 1; border: 0; width: 100%; height: 100%; background: var(--bg); }
+@media (min-width: 960px) {
+  .split-btn-desktop { display: inline-grid; }
+  body.split-view-active #app { width: 54vw; }
+}

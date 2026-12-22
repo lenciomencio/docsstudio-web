@@ -2,7 +2,7 @@ import { h, choose, toast } from '../ui';
 import {
   AI_PROVIDERS, AiMessage, AiProviderId,
   loadAiSettings, saveAiSettings, clearAiKey,
-  callAi, shareTextToGrokBot, shareFileToGrokBot,
+  callAi, shareTextToGrokBot, shareFileToGrokBot, OFFICIAL_LETTER_PROMPT, buildLetterDeadlinePrompt,
 } from './ai';
 
 export interface AiDocContext {
@@ -21,12 +21,19 @@ export interface AiDocContext {
 export async function triggerSendToGrokBot(ctx: AiDocContext) {
   const opts = [
     { value: 'text', label: '📝 Pošalji tekst (izabrano / stranica)', hint: 'Brzo dijeljenje teksta direktno u Grok Bot chat' },
+    { value: 'letter', label: '📬 Objasni dopis (rokovi i iznosi) u Grok Botu', hint: 'Šalje tekst dopisa sa gotovim uputstvom za rokove, iznose i IBAN' },
   ];
   if (ctx.getDocumentFile) {
     opts.push({ value: 'file', label: '📎 Pošalji cijeli dokument (fajl)', hint: 'Dijeli cijeli fajl preko Android / Web share menija' });
   }
   const pick = opts.length === 1 ? 'text' : await choose('🤖 Pošalji Grok Botu', opts);
   if (!pick) return;
+  if (pick === 'letter') {
+    toast('Pripremam dopis za Grok Bota…', 1500);
+    const txt = await ctx.getDocumentText();
+    await shareTextToGrokBot(buildLetterDeadlinePrompt(txt), ctx.title());
+    return;
+  }
   if (pick === 'text') {
     toast('Pripremam tekst…', 1500);
     const txt = await ctx.getSelectedOrCurrentText();
@@ -205,6 +212,7 @@ export function attachAiControls(root: HTMLElement, ctx: AiDocContext): { button
 
   const quickBar = h('div', { class: 'ai-quick' },
     h('button', { class: 'ai-chip', 'data-testid': 'ai-summarize', onclick: () => askPrompt('Sažmi ovaj dokument jasno i pregledno u nekoliko pasusa.') }, '📝 Sažmi'),
+    h('button', { class: 'ai-chip', 'data-testid': 'ai-letter-deadlines', onclick: () => askPrompt(OFFICIAL_LETTER_PROMPT) }, '📬 Objasni dopis (rokovi i iznosi)'),
     h('button', { class: 'ai-chip', 'data-testid': 'ai-keypoints', onclick: () => askPrompt('Izvuci najvažnije ključne tačke, datume, iznose i akcione korake iz ovog dokumenta.') }, '🎯 Ključne tačke'),
     h('div', { class: 'ai-translate-wrap' },
       h('button', { class: 'ai-chip', 'data-testid': 'ai-translate', onclick: () => askPrompt('Prevedi sadržaj ovog dokumenta na ' + langSel.value + ', čuvajući strukturu i značenje.') }, '🌐 Prevedi'),

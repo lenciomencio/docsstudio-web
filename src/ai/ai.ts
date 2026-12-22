@@ -244,3 +244,15 @@ export async function shareFileToGrokBot(filename: string, mime: string, bytes: 
   setTimeout(() => { URL.revokeObjectURL(url); a.remove(); }, 30_000);
   toast('Fajl je preuzet — priloži ga direktno u Grok Bot chat ✓', 3500);
 }
+
+export const OFFICIAL_LETTER_PROMPT =
+  'Analiziraj ovaj dopis / račun / ugovor na jednostavnom srpskom (ijekavica) i jasno izdvoji:\n' +
+  '1) Šta tačno traže od mene (jednostavnim jezikom)\n' +
+  '2) Rokovi (svi važni datumi)\n' +
+  '3) Iznosi, IBAN i poziv na broj / Verwendungszweck (ako postoje)\n' +
+  '4) Preporučeni sljedeći korak.';
+
+export function buildLetterDeadlinePrompt(docText?: string): string {
+  const ctx = docText ? extractSafeContext(docText, 12_000).text : '';
+  return ctx ? OFFICIAL_LETTER_PROMPT + '\n\n--- DOPIS ---\n' + ctx : OFFICIAL_LETTER_PROMPT;
+}

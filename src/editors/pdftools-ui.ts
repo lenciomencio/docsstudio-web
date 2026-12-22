@@ -10,6 +10,9 @@ import { docOpts } from './pdf';
 import { dataUrlBytes } from '../core/pdfops';
 import type { OcrWord, TItem } from '../core/pdftools';
 import { newId } from '../store';
+import { stripPdfMetadata } from '../core/cleanmeta';
+import { clusterPdfItemsToGrid, pdfPagesToHtml } from '../core/pdfconvert';
+import { openDiffModal } from '../core/diff';
 
 const fontsP = () => import('../fonts').then(m => m.loadFonts());
 
@@ -110,6 +113,14 @@ export function openToolsPanel(ctx: PdfCtx) {
   const m = modal(tr('pdfTools'), h('div', { class: 'stack', 'data-testid': 'tools-panel' },
     group(tr('grpProtect'),
       item('⬛', tr('applyRedactions') + (n ? ' (' + n + ')' : ''), tr('applyRedactionsHint'), 'tool-apply-redactions', () => applyRedactions(ctx)),
+      item('🧹', 'Podijeli čisto (bez metapodataka)', 'Trajno briše autora, naslov, datume i XMP metapodatke prije slanja', 'tool-clean-share', async () => {
+        if (ctx.pendingRedactions() && !(await applyRedactions(ctx))) return;
+        exportFile(ctx.name() + '-cisto', 'pdf', async () => {
+          const clean = await stripPdfMetadata(await ctx.bakeAll());
+          toast('Metapodaci uklonjeni ✓ Fajl je spreman za čisto dijeljenje.', 3500);
+          return clean;
+        });
+      }),
       item('🔒', tr('protectPassword'), tr('protectPasswordHint'), 'tool-protect', () => protect(ctx)),
       item('🔓', tr('removePassword'), tr('removePasswordHint'), 'tool-unprotect', () => removePassword(ctx))),
     group(tr('grpEdit'),
@@ -122,8 +133,9 @@ export function openToolsPanel(ctx: PdfCtx) {
       item('📤', tr('extractPages'), tr('extractPagesHint'), 'tool-extract', () => extractDialog(ctx)),
       item('🪓', tr('splitPdf'), tr('splitPdfHint'), 'tool-split', () => splitDialog(ctx))),
     group(tr('grpConvert'),
-      item('📝', tr('toWord'), tr('toWordHint'), 'tool-to-word', () => toWord(ctx)),
-      item('📊', tr('toExcel'), tr('toExcelHint'), 'tool-to-excel', () => toExcel(ctx)),
+      item('📝', 'Pretvori u Word (.docx)', 'Izvlači pasuse i naslove i otvara direktno u Word editoru', 'tool-to-word', () => toWordDirect(ctx)),
+      item('📊', 'Izvuci tabelu u Excel (.xlsx)', 'Grupira redove i kolone i otvara direktno u Excel editoru', 'tool-to-excel', () => toExcelDirect(ctx)),
+      item('⚖️', 'Uporedi dokumente (Diff)', 'Vizuelno poređenje izmjena između dva dokumenta', 'tool-diff', () => openDiffModal()),
       item('🖼', tr('toImages'), tr('toImagesHint'), 'tool-to-images', () => toImagesDialog(ctx)),
       item('🗜', tr('compress'), tr('compressHint'), 'tool-compress', () => compressDialog(ctx)),
       item('🖨', tr('print'), tr('printHint'), 'tool-print', () => printPdf(ctx)),
@@ -449,5 +461,42 @@ export async function runOcr(ctx: PdfCtx, langs: string[], scope: 'notext' | 'al
     try { await worker?.terminate(); } catch { /* */ }
     pr.close(); console.error(e);
     toast(tr('ocrFailed', { msg: (e as Error).message }), 5000);
+  }
+}
+
+/** 1-tap PDF -> Word (.docx) creating and opening directly in DocsStudio Word editor. */
+async function toWordDirect(ctx: PdfCtx) {
+  const pr = progress('Pretvaram PDF u Word…');
+  try {
+    const pages = await allItems(ctx);
+    if (!pages.some(p => p.length)) throw new Error(tr('noTextUseOcr'));
+    const html = pdfPagesToHtml(pages);
+    pr.close();
+    const { createDoc } = await import('../main');
+    toast('Otvoreno u Word editoru ✓');
+    await createDoc('docx', ctx.name() + ' (Word)', { html });
+  } catch (e) {
+    pr.close();
+    toast((e as Error).message, 3500);
+  }
+}
+
+/** 1-tap PDF -> Excel (.xlsx) clustering rows/columns and opening directly in DocsStudio Excel editor. */
+async function toExcelDirect(ctx: PdfCtx) {
+  const pr = progress('Izvlačim tabelu u Excel…');
+  try {
+    const pages = await allItems(ctx);
+    if (!pages.some(p => p.length)) throw new Error(tr('noTextUseOcr'));
+    const sheets = pages
+      .map((items, idx) => clusterPdfItemsToGrid(items, 'Strana ' + (idx + 1)))
+      .filter(s => Object.keys(s.cells).length > 0);
+    if (!sheets.length) throw new Error(tr('noTextUseOcr'));
+    pr.close();
+    const { createDoc } = await import('../main');
+    toast('Tabela otvorena u Excel editoru ✓');
+    await createDoc('xlsx', ctx.name() + ' (Excel)', { sheets, active: 0 });
+  } catch (e) {
+    pr.close();
+    toast((e as Error).message, 3500);
   }
 }

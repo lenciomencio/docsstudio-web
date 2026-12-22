@@ -5,6 +5,8 @@ import { listRecent, getMeta, getData, saveDoc, deleteDoc, newId, Meta, DocType,
 import { bridge, base64ToBytes } from './android';
 import { initSync, scheduleSync, ensureLocal } from './sync';
 import { syncChip, finishRedirectSignIn } from './sync/ui';
+import { recordOpenDoc } from './editors/common';
+import { DOC_TAGS, DocTag, loadDocTags, setDocTag, loadVault, isVaultSessionUnlocked, isDocLocked, toggleDocLock, openVaultModal } from './core/vault';
 
 export interface EditorApi {
   meta: Meta;
@@ -28,7 +30,7 @@ export const TYPE_INFO: Record<DocType, { label: string; icon: string; color: st
 };
 
 const app = document.getElementById('app')!;
-export const APP_VERSION = '2.0';
+export const APP_VERSION = '2.1';
 
 function langSwitch() {
   const sel = h('select', { class: 'lang-select', 'data-testid': 'lang-select', 'aria-label': t('language') },
@@ -135,12 +137,20 @@ async function home() {
     const { openBatchPdfModal } = await import('./core/batchpdf');
     openBatchPdfModal({ onOpenPdfBytes: openPdfBytesDoc, onOpenScanner: () => launchScanner() });
   } }, '🧰 PDF alati (Spoji / Podijeli)');
+  const diffBtn = h('button', { class: 'btn big scan-btn', 'data-testid': 'home-diff', onclick: async () => {
+    const { openDiffModal } = await import('./core/diff');
+    await openDiffModal();
+  } }, '⚖️ Uporedi dokumente');
+  const vault = loadVault();
+  const vaultUnlocked = isVaultSessionUnlocked();
+  const vaultBtn = h('button', { class: 'btn big scan-btn', 'data-testid': 'home-vault', onclick: () => openVaultModal(() => home()) },
+    !vault ? '🔒 Sef (PIN zaštita)' : vaultUnlocked ? '🔓 Sef otključan' : '🔒 Otključaj Sef');
   const filter = h('input', { class: 'recent-filter', type: 'search', placeholder: t('filterFiles'), 'aria-label': t('filterFiles'), 'data-testid': 'recent-filter', style: { display: 'none' } }) as HTMLInputElement;
   const isIos = /iPhone|iPad|iPod/.test(navigator.userAgent);
   const standalone = matchMedia('(display-mode: standalone)').matches || (navigator as any).standalone;
   const page = h('div', { class: 'home' },
     h('header', { class: 'home-head' }, h('div', { class: 'logo' }, h('img', { class: 'logo-img', src: './icons/icon-192.png', alt: 'DocsStudio' })), h('div', {}, h('h1', {}, 'DocsStudio'), h('p', { class: 'muted' }, t('tagline'))), syncChip(), langSwitch()),
-    h('div', { class: 'home-actions' }, openBtn, scanBtn, pdfToolsBtn),
+    h('div', { class: 'home-actions' }, openBtn, scanBtn, pdfToolsBtn, diffBtn, vaultBtn),
     h('h2', { class: 'section' }, t('newDocument')),
     h('div', { class: 'new-grid' },
       (['docx', 'xlsx', 'pptx', 'pdf'] as DocType[]).map(ty => h('button', { class: 'new-card', 'data-testid': 'new-' + ty, onclick: () => newOf(ty) }, badge(ty),
@@ -169,12 +179,78 @@ async function home() {
   });
   app.replaceChildren(page);
   const [recent, clouds] = await Promise.all([listRecent(), cloudAll()]);
-  list.replaceChildren(...(recent.length ? recent.map(m => h('div', { class: 'recent' },
-    h('button', { class: 'recent-open', onclick: () => { location.hash = '#/edit/' + m.id; } }, badge(m.type),
-      h('span', { class: 'recent-text' }, h('strong', {}, m.name), h('small', {}, TYPE_INFO[m.type].label + ' · ' + new Date(m.updated).toLocaleString(locale(), { dateStyle: 'medium', timeStyle: 'short' }) + (m.size ? ' · ' + fmtSize(m.size) : '') + (clouds[m.id]?.pending ? ' · ☁️ ' + t('syncCloudOnly') : '')))),
-    h('button', { class: 'icon-btn', 'aria-label': t('rename'), onclick: async () => { const n = await ask(t('rename'), { value: m.name }); if (n) { await renameDoc(m.id, n.trim()); home(); } } }, '✎'),
-    h('button', { class: 'icon-btn', 'aria-label': t('delete'), onclick: async () => { if (await confirmBox(t('deleteFileTitle'), t('deleteFileText', { name: m.name }))) { await deleteDoc(m.id); scheduleSync(); home(); } } }, '🗑')))
-    : [h('p', { class: 'muted empty' }, t('noFiles'))]));
+  const tagsMap = loadDocTags();
+  let activeTag: DocTag | 'ALL' = 'ALL';
+  const tagBar = h('div', { class: 'tag-bar', 'data-testid': 'tag-bar' });
+  list.before(tagBar);
+
+  function renderRecentList() {
+    const vNow = loadVault();
+    const unlockedNow = isVaultSessionUnlocked();
+    const visible = recent.filter(m => {
+      if (vNow && !unlockedNow && isDocLocked(m.id)) return false;
+      if (activeTag !== 'ALL' && tagsMap[m.id] !== activeTag) return false;
+      return true;
+    });
+    const hiddenLockedCount = recent.filter(m => vNow && !unlockedNow && isDocLocked(m.id)).length;
+
+    const nodes: HTMLElement[] = [];
+    if (hiddenLockedCount > 0) {
+      nodes.push(h('button', { class: 'recent recent-open drive-import-row', 'data-testid': 'vault-locked-banner', onclick: () => openVaultModal(() => home()) },
+        h('span', { class: 'badge', style: { background: '#475569' } }, '🔒'),
+        h('span', { class: 'recent-text' },
+          h('strong', {}, hiddenLockedCount + ' zaključanih dokumenata u Sefu'),
+          h('small', { class: 'muted' }, 'Dodirni i unesi PIN da prikažeš zaštićene fajlove'),
+        ),
+      ));
+    }
+
+    for (const m of visible) {
+      const curTag = tagsMap[m.id];
+      const locked = isDocLocked(m.id);
+      nodes.push(h('div', { class: 'recent', 'data-doc-id': m.id },
+        h('button', { class: 'recent-open', onclick: () => { location.hash = '#/edit/' + m.id; } }, badge(m.type),
+          h('span', { class: 'recent-text' },
+            h('strong', {}, (locked ? '🔒 ' : '') + m.name, curTag ? h('span', { class: 'doc-tag-badge' }, curTag) : null),
+            h('small', {}, TYPE_INFO[m.type].label + ' · ' + new Date(m.updated).toLocaleString(locale(), { dateStyle: 'medium', timeStyle: 'short' }) + (m.size ? ' · ' + fmtSize(m.size) : '') + (clouds[m.id]?.pending ? ' · ☁️ ' + t('syncCloudOnly') : '')))),
+        h('button', { class: 'icon-btn', title: 'Tag / Sef', 'aria-label': 'Tag ili Sef', onclick: async () => {
+          const { choose } = await import('./ui');
+          const act = await choose(m.name, [
+            ...DOC_TAGS.map(tg => ({ value: 'tag:' + tg, label: '🏷️ ' + tg + (curTag === tg ? ' ✓' : '') })),
+            ...(curTag ? [{ value: 'tag:clear', label: '✕ Ukloni tag' }] : []),
+            { value: 'lock', label: locked ? '🔓 Izbaci iz Sefa' : '🔒 Zaključaj u Sef' },
+          ]);
+          if (!act) return;
+          if (act === 'lock') {
+            if (!loadVault()) { openVaultModal(() => { toggleDocLock(m.id); home(); }); return; }
+            const nowLocked = toggleDocLock(m.id);
+            toast(nowLocked ? 'Dokument zaključan u Sef 🔒' : 'Dokument otključan 🔓');
+            home();
+          } else if (act === 'tag:clear') {
+            setDocTag(m.id, null); home();
+          } else if (act.startsWith('tag:')) {
+            setDocTag(m.id, act.slice(4) as DocTag); home();
+          }
+        } }, '🏷️'),
+        h('button', { class: 'icon-btn', 'aria-label': t('rename'), onclick: async () => { const n = await ask(t('rename'), { value: m.name }); if (n) { await renameDoc(m.id, n.trim()); home(); } } }, '✎'),
+        h('button', { class: 'icon-btn', 'aria-label': t('delete'), onclick: async () => { if (await confirmBox(t('deleteFileTitle'), t('deleteFileText', { name: m.name }))) { await deleteDoc(m.id); scheduleSync(); home(); } } }, '🗑')));
+    }
+
+    if (!nodes.length) nodes.push(h('p', { class: 'muted empty' }, t('noFiles')));
+    list.replaceChildren(...nodes);
+  }
+
+  function renderTagBar() {
+    tagBar.replaceChildren(
+      h('button', { class: 'tag-pill' + (activeTag === 'ALL' ? ' on' : ''), onclick: () => { activeTag = 'ALL'; renderTagBar(); renderRecentList(); } }, 'Sve'),
+      ...DOC_TAGS.map(tg => h('button', {
+        class: 'tag-pill' + (activeTag === tg ? ' on' : ''),
+        onclick: () => { activeTag = tg; renderTagBar(); renderRecentList(); },
+      }, tg)),
+    );
+  }
+  renderTagBar();
+  renderRecentList();
   if (recent.length > 3) {
     const { foldText } = await import('./core/fold');
     const rows = Array.from(list.querySelectorAll<HTMLElement>('.recent'));
@@ -218,6 +294,7 @@ async function openEditor(id: string) {
   const state = await getData(id);
   app.replaceChildren(h('div', { class: 'loading' }, t('opening')));
   const { mount } = await loaders[meta.type]();
+  recordOpenDoc(meta.id);
   document.title = meta.name + ' · DocsStudio';
   const root = h('div', { class: 'editor editor-' + meta.type });
   app.replaceChildren(root);
@@ -235,7 +312,7 @@ async function route() {
   closeAllOverlays(); // dialogs live on <body>: never leave one behind when the screen changes
   cleanup = undefined;
   await saving; // the editor's final save (chained) must land before the document is read again
-  const m = /^#\/edit\/(.+)$/.exec(location.hash);
+  const m = /^#\/edit\/([^?]+)/.exec(location.hash);
   if (m) await openEditor(decodeURIComponent(m[1]));
   else if (bridge && !androidHome) { await saving; bridge.close(); }
   else await home();

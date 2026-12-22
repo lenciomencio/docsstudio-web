@@ -6,6 +6,7 @@ import { bridge } from '../android';
 import { topbar } from './common';
 import { exportFile, safeName } from '../share';
 import { attachAiControls } from '../ai/panel';
+import { openInstantFormsModal } from '../core/forms';
 import type { EditorApi } from '../main';
 import { Annot, PageRef, rotateAnnots, listFields, FieldInfo, savePdf, arrowHead, NOTE_SIZE } from '../core/pdfops';
 import { newId, kvGet, kvSet } from '../store';
@@ -126,6 +127,7 @@ export function mount(root: HTMLElement, state: State, api: EditorApi) {
     readBtn,
     h('button', { class: 'vb-btn vb-text', title: tr('copyPageNow'), 'aria-label': tr('copyPageNow'), 'data-testid': 'copy-page-now', onclick: () => copyCurrentPage() }, '📄 ', tr('copyPageNow')),
     h('button', { class: 'vb-btn vb-text', title: tr('shareText'), 'aria-label': tr('shareText'), 'data-testid': 'share-text-btn', onclick: () => shareTextDialog() }, '📤 ', tr('shareText')),
+    h('button', { class: 'vb-btn vb-text', title: 'Brzo popunjavanje obrazaca (Instant Forms)', 'aria-label': 'Obrasci', 'data-testid': 'instant-forms-btn', onclick: () => openInstantFormsModal({ onStampText: (txt, sz) => placeQuickText(txt, sz), onOpenSignature: () => openSignature() }) }, '📋 Obrasci'),
   );
   const searchBar = h('div', { class: 'searchbar', style: { display: 'none' }, 'data-testid': 'search-bar' });
   const selBar = h('div', { class: 'sel-bar', 'data-testid': 'sel-bar', style: { display: 'none' } });
@@ -1008,6 +1010,15 @@ export function mount(root: HTMLElement, state: State, api: EditorApi) {
           h('button', { class: 'btn', onclick: () => { pm.close(); resolve(); } }, tr('cancel')),
           h('button', { class: 'btn primary', 'data-testid': 'sig-import-save', onclick: async () => { pm.close(); await accept(src); resolve(); } }, tr('saveAndPlace')))));
     });
+  }
+  /** Places a quick Instant Forms text/stamp annotation on the page currently in view. */
+  function placeQuickText(txt: string, size = 13) {
+    const v = views[currentPage()];
+    if (!v) return;
+    const vis = v.el.getBoundingClientRect(), sr = scroll.getBoundingClientRect();
+    const midY = ((Math.max(vis.top, sr.top) + Math.min(vis.bottom, sr.bottom)) / 2 - vis.top) / vis.height * v.dh;
+    const a: Annot = { id: newId(), kind: 'text', x: Math.max(24, v.dw * 0.15), y: Math.max(20, Math.min(v.dh - 30, midY)), text: txt, size, color: '#111827' };
+    add(v, a); selectedId = a.id; setTool('view'); drawAnnots(v);
   }
   /** Places a signature image on the page currently in view. */
   async function placeSignature(src: string) {

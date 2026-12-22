@@ -367,14 +367,35 @@ export function mount(root: HTMLElement, state: { html: string }, api: EditorApi
   const exportBtn = h('button', { class: 'btn primary', 'data-testid': 'export', style: { minHeight: '38px', padding: '0 12px' }, onclick: async () => {
     save.flush();
     const { choose } = await import('../ui');
-    const fmt = await choose(t('saveShare'), [{ value: 'docx', label: 'Word (.docx)', hint: t('exportDocxHint') }, { value: 'pdf', label: 'PDF', hint: t('exportPdfHint') }]);
+    const fmt = await choose(t('saveShare'), [
+      { value: 'docx', label: 'Word (.docx)', hint: t('exportDocxHint') },
+      { value: 'docx-clean', label: '🧹 Podijeli čisto (.docx bez metapodataka)', hint: 'Briše autora i metapodatke prije slanja' },
+      { value: 'pdf', label: 'PDF', hint: t('exportPdfHint') },
+      { value: 'pdf-clean', label: '🧹 Podijeli čisto (PDF bez metapodataka)', hint: 'Briše sve metapodatke iz PDF-a' },
+    ]);
     if (!fmt) return;
-    exportFile(api.meta.name, fmt, async () => {
+    const ext = fmt.startsWith('pdf') ? 'pdf' : 'docx';
+    const isClean = fmt.endsWith('-clean');
+    exportFile(api.meta.name + (isClean ? '-cisto' : ''), ext, async () => {
       const blocks = await domToBlocks(page);
       const m = await import('../core/docmodel');
-      if (fmt === 'docx') return m.blocksToDocx(blocks, api.meta.name);
+      if (ext === 'docx') {
+        const raw = await m.blocksToDocx(blocks, api.meta.name);
+        if (isClean) {
+          const { stripDocxMetadata } = await import('../core/cleanmeta');
+          toast('Metapodaci uklonjeni ✓', 3000);
+          return stripDocxMetadata(raw);
+        }
+        return raw;
+      }
       const { loadFonts } = await import('../fonts');
-      return m.blocksToPdf(blocks, await loadFonts());
+      const rawPdf = await m.blocksToPdf(blocks, await loadFonts());
+      if (isClean) {
+        const { stripPdfMetadata } = await import('../core/cleanmeta');
+        toast('Metapodaci uklonjeni ✓', 3000);
+        return stripPdfMetadata(rawPdf);
+      }
+      return rawPdf;
     });
   } }, t('saveExport'));
   const aiCtrl = attachAiControls(root, {

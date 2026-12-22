@@ -3,6 +3,7 @@ import { dataUrlBytes } from './pdfops';
 import { imagesToPdf } from './pdftools';
 import { ocrCanvas } from './ocr';
 import { shareTextToGrokBot } from '../ai/ai';
+import { suggestScanMeta } from './vault';
 
 export type ScanFilter = 'original' | 'enhanced' | 'bw';
 
@@ -151,7 +152,8 @@ export function openScannerModal(onCreatePdf: (bytes: Uint8Array, name: string) 
             if (pageText) outParts.push(pageText);
           }
           const fullText = outParts.join('\n\n') || '(Nije pronađen čitljiv tekst na slici.)';
-          status.textContent = 'OCR završen ✓';
+          const smart = suggestScanMeta(fullText);
+          status.textContent = 'OCR završen ✓ Predloženo ime: ' + smart.filename + ' [' + smart.tag + ']';
           const ta = h('textarea', { class: 'input', rows: 7, 'data-testid': 'scan-ocr-output' }) as HTMLTextAreaElement;
           ta.value = fullText;
           ocrResultBox.style.display = '';
@@ -162,7 +164,7 @@ export function openScannerModal(onCreatePdf: (bytes: Uint8Array, name: string) 
               h('button', { class: 'btn primary', onclick: async () => {
                 const html = ta.value.split(/\n{2,}/).map(p => '<p>' + p.replace(/</g, '&lt;').replace(/\n/g, '<br>') + '</p>').join('');
                 m.close();
-                await onCreateWord(html || '<p></p>', 'OCR tekst');
+                await onCreateWord(html || '<p></p>', smart.filename.replace(/\.pdf$/i, ''));
               } }, '📝 Otvori u Wordu'),
               h('button', { class: 'btn', onclick: () => shareTextToGrokBot(ta.value, 'OCR tekst') }, '🤖 Pošalji Grok Botu'),
             ),
