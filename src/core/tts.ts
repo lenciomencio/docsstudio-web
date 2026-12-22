@@ -30,9 +30,20 @@ export const TTS_LANGUAGES: readonly { code: string; bcp47: string; label: strin
 ];
 
 const STOP: Record<string, string[]> = {
-  de: ['und', 'der', 'die', 'das', 'ist', 'nicht', 'mit', 'für', 'sich', 'auf', 'ein', 'eine', 'den', 'dem', 'von', 'zu', 'wir', 'sie', 'hat', 'wurde'],
-  en: ['the', 'and', 'of', 'to', 'is', 'in', 'that', 'for', 'with', 'you', 'this', 'are', 'was', 'have', 'be', 'on'],
-  sr: ['je', 'i', 'u', 'na', 'da', 'se', 'za', 'od', 'su', 'sa', 'koji', 'nije', 'ili', 'ali', 'kao', 'što', 'biti', 'smo'],
+  de: [
+    'und', 'der', 'die', 'das', 'ist', 'nicht', 'mit', 'für', 'sich', 'auf', 'ein', 'eine',
+    'den', 'dem', 'von', 'zu', 'wir', 'sie', 'hat', 'wurde', 'ihres', 'ihr', 'ihre', 'ihren',
+    'sehr', 'geehrte', 'geehrter', 'guten', 'tag', 'kundennummer', 'vertragskonto', 'rechnung',
+    'bitte', 'zahlen', 'zum', 'zur', 'nach', 'bei', 'über', 'unser', 'unsere', 'lieferstelle',
+    'tarifs', 'erhöhung', 'geändert', 'strom', 'frist', 'bescheid', 'antrag', 'betrag', 'was',
+    'auch', 'noch', 'wird', 'werden', 'können', 'haben', 'sind', 'bis', 'aus', 'oder',
+  ],
+  en: ['the', 'and', 'of', 'to', 'is', 'in', 'that', 'for', 'with', 'you', 'this', 'are', 'was', 'have', 'be', 'on', 'please', 'dear', 'account', 'invoice'],
+  sr: [
+    'je', 'i', 'u', 'na', 'da', 'se', 'za', 'od', 'su', 'sa', 'koji', 'nije', 'ili', 'ali',
+    'kao', 'što', 'biti', 'smo', 'poštovani', 'račun', 'ugovor', 'molimo', 'dokument',
+    'stranica', 'iznos', 'rok', 'plaćanje', 'zahtjev', 'potvrda', 'obavještenje', 'adresa',
+  ],
   fr: ['le', 'la', 'les', 'et', 'des', 'est', 'une', 'pour', 'dans', 'que', 'pas', 'avec', 'sur', 'nous', 'vous'],
   es: ['el', 'los', 'las', 'y', 'que', 'del', 'por', 'una', 'con', 'para', 'es', 'como', 'pero', 'muy'],
   it: ['il', 'di', 'che', 'e', 'non', 'per', 'una', 'sono', 'della', 'con', 'gli', 'anche', 'come', 'nel'],
@@ -41,6 +52,47 @@ const STOP: Record<string, string[]> = {
   pt: ['de', 'que', 'não', 'uma', 'para', 'com', 'por', 'mais', 'como', 'dos'],
   pl: ['nie', 'się', 'jest', 'oraz', 'przez', 'jego', 'jako', 'tylko', 'może'],
 };
+
+/**
+ * Formats long numeric IDs, German postal codes, IBANs and phone numbers
+ * so TTS engines read them digit-by-digit instead of as billions ("sedam milijardi"),
+ * while keeping prices (115,37 €), years (2026), and dates (01.12.2026) natural.
+ */
+export function formatTextForSpeech(text: string): string {
+  if (!text) return '';
+  let out = text;
+
+  // 1. IBANs (e.g. DE89 3704 0044 0532 0130 00 or DE89370400440532013000)
+  out = out.replace(/\b([A-Z]{2}\d{2}(?:[ \t]?[A-Z0-9]{4}){2,7}(?:[ \t]?[A-Z0-9]{1,4})?)\b/g, (m) => {
+    const compact = m.replace(/\s+/g, '');
+    if (compact.length < 15 || compact.length > 34) return m;
+    const groups = compact.match(/.{1,4}/g) || [compact];
+    return groups.map(g => g.split('').join(' ')).join(', ');
+  });
+
+  // 2. International / German phone numbers (+49 711 123456, 0049 711 123456, Tel: 0711 / 123456)
+  out = out.replace(/(?<!\d)(?:\+|00)\d{1,3}[ \t\-/().]+\d[\d \t\-/().]{4,}\d/g, (m) => {
+    const lead = m.startsWith('+') ? '+' : '';
+    const groups = m.replace(/^\+/, '').split(/[ \t\-/().]+/).filter(Boolean);
+    return lead + groups.map(g => g.split('').join(' ')).join(', ');
+  });
+
+  // 3. German 5-digit postal codes (e.g. "70190 Stuttgart", "D-70190 Stuttgart", "PLZ 70190")
+  out = out.replace(/\b(PLZ[:\s]+|Postleitzahl[:\s]+|D-)?(\d{5})\b(?=[ \t]+[A-ZÄÖÜ][a-zäöüß])/g, (_m, pre, digits: string) => {
+    return (pre || '') + digits.split('').join(' ');
+  });
+  out = out.replace(/\b(PLZ[:\s]+|Postleitzahl[:\s]+)(\d{5})\b/gi, (_m, pre, digits: string) => {
+    return pre + digits.split('').join(' ');
+  });
+
+  // 4. Long numeric IDs / customer numbers / contract numbers (6+ consecutive digits, e.g. 7131062219, 200501307265)
+  // Skip if immediately followed by decimal comma/dot + digits + currency or EUR/€
+  out = out.replace(/(?<!\d)(\d{6,})(?!\d|[.,]\d|\s*(?:€|EUR\b|USD\b))/g, (digits) => {
+    return digits.split('').join(' ');
+  });
+
+  return out;
+}
 
 /** Guesses the language of a text (for choosing the voice); falls back to the app language. */
 export function guessLang(text: string, fallback: string): string {
@@ -59,13 +111,21 @@ export function guessLang(text: string, fallback: string): string {
     return 'sr-Cyrl';
   }
   const words = sample.toLowerCase().match(/\p{L}+/gu) || [];
-  let best = '', bestN = 0;
+  const scores: Record<string, number> = {};
   for (const [l, list] of Object.entries(STOP)) {
     const set = new Set(list);
-    const n = words.filter(w => set.has(w)).length;
+    scores[l] = words.filter(w => set.has(w)).length;
+  }
+  // Strong diacritic signals for German (äöüß) and Serbian/Croatian/Bosnian (šđčćž)
+  const deChars = (sample.match(/[äöüßÄÖÜ]/g) || []).length;
+  const srChars = (sample.match(/[šđčćžŠĐČĆŽ]/g) || []).length;
+  if (deChars > 0) scores.de = (scores.de || 0) + Math.min(8, deChars * 1.5);
+  if (srChars > 0) scores.sr = (scores.sr || 0) + Math.min(8, srChars * 1.5);
+
+  let best = '', bestN = 0;
+  for (const [l, n] of Object.entries(scores)) {
     if (n > bestN) { best = l; bestN = n; }
   }
-  if (/[äöüß]/i.test(sample) && (best === '' || best === 'de' || bestN < 3)) return 'de';
   if (best === 'sr') return ['hr', 'bs', 'sr'].includes(fallback) ? fallback : 'sr';
   return bestN >= 2 ? best : fallback;
 }
@@ -85,17 +145,19 @@ export function bcp47(l: string): string {
 /** Splits long text into sentence chunks that TTS engines accept. */
 export function chunks(text: string, max = 1500): string[] {
   const out: string[] = [];
-  const parts = text.replace(/\s+\n/g, '\n').split(/(?<=[.!?…:;。！？])\s+|\n{2,}/);
-  let cur = '';
-  for (const p of parts) {
-    const s = p.replace(/\s+/g, ' ').trim();
-    if (!s) continue;
-    if ((cur + ' ' + s).length > max && cur) { out.push(cur); cur = ''; }
-    if (s.length > max) { for (let i = 0; i < s.length; i += max) out.push(s.slice(i, i + max)); continue; }
-    cur = cur ? cur + ' ' + s : s;
+  const clean = text.replace(/\s+/g, ' ').trim();
+  if (!clean) return out;
+  for (let i = 0; i < clean.length;) {
+    if (clean.length - i <= max) { out.push(clean.slice(i)); break; }
+    let end = i + max;
+    const cut = Math.max(clean.lastIndexOf('. ', end), clean.lastIndexOf('! ', end), clean.lastIndexOf('? ', end), clean.lastIndexOf('; ', end));
+    if (cut > i + max * 0.4) end = cut + 1;
+    else { const sp = clean.lastIndexOf(' ', end); if (sp > i + 20) end = sp; }
+    out.push(clean.slice(i, end).trim());
+    i = end;
+    while (clean[i] === ' ') i++;
   }
-  if (cur) out.push(cur);
-  return out;
+  return out.filter(Boolean);
 }
 
 type Listener = (speaking: boolean) => void;
@@ -117,7 +179,8 @@ export function canSpeak(): boolean {
 /** Reads the text aloud with optional speech rate (0.75..1.5). Returns false when the device has no voice output. */
 export function speak(text: string, lang: string, rate = 1.0): boolean {
   stopSpeaking();
-  const parts = chunks(text);
+  const formatted = formatTextForSpeech(text);
+  const parts = chunks(formatted);
   if (!parts.length) return false;
   const id = ++session;
   const tag = bcp47(lang);

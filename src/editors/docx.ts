@@ -6,6 +6,8 @@ import { exportFile, safeName, MIME } from '../share';
 import { attachAiControls } from '../ai/panel';
 import { openReadAloudBar } from '../core/tts';
 import { openDeadlinesModal } from '../utils/deadlines';
+import { openBehoerdenModal } from '../utils/behoerden';
+import { upsertInboxFromDoc } from '../utils/smartInbox';
 import { openGiroCodeModal } from '../utils/girocode';
 import { confirmShareWithPiiCheck } from '../utils/piiCheck';
 import { indexDocument } from '../utils/searchIndex';
@@ -121,7 +123,7 @@ export async function domToBlocks(root: HTMLElement): Promise<Block[]> {
 export function mount(root: HTMLElement, state: { html: string }, api: EditorApi) {
   const page = h('div', { class: 'doc-page', contenteditable: 'true', spellcheck: 'true', 'data-testid': 'doc-editor', dir: 'auto', html: state.html || '<p><br></p>' });
   const status = h('div', { class: 'status' }, '');
-  const save = debounce(() => { state.html = page.innerHTML; api.persist({ html: state.html }); void indexDocument({ id: api.meta.id, title: api.meta.name, type: 'docx', text: page.innerText || '' }).catch(() => undefined); status.textContent = t('savedWords', { n: wordCount() }); }, 600);
+  const save = debounce(() => { state.html = page.innerHTML; api.persist({ html: state.html }); void indexDocument({ id: api.meta.id, title: api.meta.name, type: 'docx', text: page.innerText || '' }).catch(() => undefined); upsertInboxFromDoc(api.meta.id, api.meta.name, page.innerText || ''); status.textContent = t('savedWords', { n: wordCount() }); }, 600);
   const wordCount = () => (page.innerText.match(/\S+/g) || []).length;
   page.addEventListener('input', () => { status.textContent = t('saving'); save(); });
   try { document.execCommand('defaultParagraphSeparator', false, 'p'); } catch { /* */ }
@@ -432,6 +434,7 @@ export function mount(root: HTMLElement, state: { html: string }, api: EditorApi
     },
   });
   const deadlinesBtn = h('button', { class: 'btn ai-top-btn', title: 'Rokovi → Kalendar (.ics)', 'data-testid': 'docx-deadlines-btn', onclick: () => openDeadlinesModal(api.meta.name, page.innerText || '') }, '📅 Rokovi');
+  const behoerdenBtn = h('button', { class: 'btn ai-top-btn', title: 'Behörden-Assistent 2.0', 'data-testid': 'docx-behoerden-btn', onclick: () => openBehoerdenModal({ docId: api.meta.id, docName: api.meta.name, text: page.innerText || '' }) }, '🏛️ Behörden');
   const giroBtn = h('button', { class: 'btn ai-top-btn', title: 'Dodaj GiroCode QR na fakturu', 'data-testid': 'docx-girocode-btn', onclick: () => openGiroCodeModal({}, (dataUrl, data) => {
     const fig = document.createElement('p');
     const img = document.createElement('img');
@@ -450,7 +453,7 @@ export function mount(root: HTMLElement, state: { html: string }, api: EditorApi
     const prev = v.data as any;
     if (typeof prev?.html === 'string') { page.innerHTML = prev.html; save(); }
   }) }, '🕒 Verzije');
-  root.append(topbar(api, [...aiCtrl.buttons, deadlinesBtn, giroBtn, verBtn, exportBtn]), toolbar, findBar, h('div', { class: 'doc-scroll' }, page), status);
+  root.append(topbar(api, [...aiCtrl.buttons, deadlinesBtn, behoerdenBtn, giroBtn, verBtn, exportBtn]), toolbar, findBar, h('div', { class: 'doc-scroll' }, page), status);
   status.textContent = t('wordsAuto', { n: wordCount() });
   if (!state.html || state.html.length < 80) setTimeout(() => { page.focus(); }, 100);
   void toast;

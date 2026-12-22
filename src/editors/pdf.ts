@@ -9,6 +9,9 @@ import { attachAiControls } from '../ai/panel';
 import { openInstantFormsModal } from '../core/forms';
 import { openReadAloudBar } from '../core/tts';
 import { openDeadlinesModal } from '../utils/deadlines';
+import { openBehoerdenModal } from '../utils/behoerden';
+import { openPdfPreflightModal } from '../utils/convertCenter';
+import { upsertInboxFromDoc } from '../utils/smartInbox';
 import { extractZugferdFromPdf, openEInvoiceModal } from '../utils/einvoice';
 import { openGiroCodeModal } from '../utils/girocode';
 import { openPdfAutofillModal } from '../utils/pdfAutofill';
@@ -146,6 +149,17 @@ export function mount(root: HTMLElement, state: State, api: EditorApi) {
       const txt = await pageText(currentPage());
       openDeadlinesModal(api.meta.name, txt);
     } }, '📅 Rokovi'),
+    h('button', { class: 'vb-btn vb-text', title: 'Behörden-Assistent 2.0 (njemačke institucije)', 'data-testid': 'pdf-behoerden-btn', onclick: async () => {
+      const txt = await pageText(currentPage());
+      upsertInboxFromDoc(api.meta.id, api.meta.name, txt);
+      await openBehoerdenModal({ docId: api.meta.id, docName: api.meta.name, text: txt });
+    } }, '🏛️ Behörden'),
+    h('button', { class: 'vb-btn vb-text', title: 'Kontrola kvaliteta PDF-a (Preflight)', 'data-testid': 'pdf-preflight-btn', onclick: async () => {
+      const bytes = state.srcs?.[0] || await bakeAll();
+      const txts: string[] = [];
+      for (let i = 0; i < Math.min(state.pages.length, 5); i++) txts.push(await pageText(i));
+      await openPdfPreflightModal(bytes, api.meta.name, txts);
+    } }, '✅ Kontrola'),
     h('button', { class: 'vb-btn vb-text', title: 'GiroCode SEPA QR (kreiraj ili skeniraj)', 'data-testid': 'pdf-girocode-btn', onclick: () => openGiroCodeModal() }, '💳 GiroCode'),
     !api.meta.id.startsWith('stream-') ? h('button', { class: 'vb-btn vb-text', title: 'Historija verzija', 'data-testid': 'pdf-versions-btn', onclick: () => openVersionHistoryModal(api.meta.id, async (v) => {
       const prev = v.data as any;
@@ -1267,6 +1281,7 @@ export function mount(root: HTMLElement, state: State, api: EditorApi) {
   /** Text of one page in reading order, including text boxes added in the editor. */
   async function pageText(i: number): Promise<string> {
     const ref = state.pages[i];
+    if (!ref || !docs[ref.src]) return '';
     const page = await docs[ref.src].getPage(ref.index + 1);
     const tc = await page.getTextContent();
     let out = '';

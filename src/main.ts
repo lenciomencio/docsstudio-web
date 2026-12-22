@@ -4,6 +4,8 @@ import { LANGS, isLang, t, getLang, setLang, onLangChange, locale, Lang } from '
 import { listRecent, getMeta, getData, saveDoc, putDoc, deleteDoc, newId, Meta, DocType, renameDoc, requestPersistence, cloudAll } from './store';
 import { searchDocuments, removeFromSearchIndex, indexDocument } from './utils/searchIndex';
 import { recordVersion, moveToTrash, openTrashModal } from './utils/versions';
+import { loadInboxMap, countInboxAttention, statusMeta, openSmartInboxModal } from './utils/smartInbox';
+import { loadWalletCards, getWalletExpiryAlerts, openDocWalletModal } from './utils/docWallet';
 import { bridge, base64ToBytes } from './android';
 import { initSync, scheduleSync, ensureLocal } from './sync';
 import { syncChip, finishRedirectSignIn } from './sync/ui';
@@ -32,7 +34,7 @@ export const TYPE_INFO: Record<DocType, { label: string; icon: string; color: st
 };
 
 const app = document.getElementById('app')!;
-export const APP_VERSION = '2.5';
+export const APP_VERSION = '3.0';
 
 function langSwitch() {
   const sel = h('select', { class: 'lang-select', 'data-testid': 'lang-select', 'aria-label': t('language') },
@@ -242,8 +244,55 @@ async function home() {
   const filter = h('input', { class: 'recent-filter', type: 'search', placeholder: t('filterFiles'), 'aria-label': t('filterFiles'), 'data-testid': 'recent-filter', style: { display: 'none' } }) as HTMLInputElement;
   const isIos = /iPhone|iPad|iPod/.test(navigator.userAgent);
   const standalone = matchMedia('(display-mode: standalone)').matches || (navigator as any).standalone;
+  const inboxMapNow = loadInboxMap();
+  const inboxAttn = countInboxAttention(inboxMapNow);
+  const walletBanner = h('div', { style: { display: 'none' } });
+  void loadWalletCards().then(cards => {
+    const alerts = getWalletExpiryAlerts(cards);
+    if (alerts.length > 0) {
+      walletBanner.style.display = '';
+      walletBanner.className = 'v6-alert warn';
+      walletBanner.setAttribute('data-testid', 'home-wallet-expiry-banner');
+      walletBanner.replaceChildren(
+        h('span', {}, `🪪 ${alerts.length} dokument(a) u Novčaniku uskoro ističe: ${alerts[0].card.title} (${alerts[0].info.badge})`),
+        h('button', { class: 'btn', onclick: () => openDocWalletModal((id) => { location.hash = '#/edit/' + id; }, () => home()) }, 'Otvori Novčanik'),
+      );
+    }
+  });
+
+  const v6Hub = h('div', { class: 'v6-hub', 'data-testid': 'v6-hub' },
+    h('button', { class: 'v6-hub-btn', 'data-testid': 'home-smart-inbox', onclick: () => openSmartInboxModal((id) => { location.hash = '#/edit/' + id; }, () => home()) },
+      h('span', {}, '📥 Smart Inbox & Rokovi'),
+      inboxAttn > 0 ? h('span', { class: 'v6-badge-count', 'data-testid': 'inbox-badge-count' }, String(inboxAttn)) : null,
+    ),
+    h('button', { class: 'v6-hub-btn', 'data-testid': 'home-behoerden', onclick: async () => {
+      const { openBehoerdenModal } = await import('./utils/behoerden');
+      await openBehoerdenModal({
+        docName: 'Zvanično pismo',
+        text: '',
+        onCreateReplyDoc: (title, html) => { void createDoc('docx', title, { html }); },
+      });
+    } }, h('span', {}, '🏛️ Behörden 2.0')),
+    h('button', { class: 'v6-hub-btn', 'data-testid': 'home-wallet', onclick: () => openDocWalletModal((id) => { location.hash = '#/edit/' + id; }, () => home()) },
+      h('span', {}, '🪪 Novčanik')),
+    h('button', { class: 'v6-hub-btn', 'data-testid': 'home-bills', onclick: async () => {
+      const { openBillsTrackerModal } = await import('./utils/billsTracker');
+      await openBillsTrackerModal(() => home());
+    } }, h('span', {}, '💶 Računi & Duplikati')),
+    h('button', { class: 'v6-hub-btn', 'data-testid': 'home-arbeitszeit', onclick: async () => {
+      const { openArbeitszeitModal } = await import('./utils/arbeitszeit');
+      openArbeitszeitModal();
+    } }, h('span', {}, '⏱️ Radni sati')),
+    h('button', { class: 'v6-hub-btn', 'data-testid': 'home-convert', onclick: async () => {
+      const { openConvertCenterModal } = await import('./utils/convertCenter');
+      openConvertCenterModal();
+    } }, h('span', {}, '🔄 Convert Center')),
+  );
+
   const page = h('div', { class: 'home' },
     h('header', { class: 'home-head' }, h('div', { class: 'logo' }, h('img', { class: 'logo-img', src: './icons/icon-192.png', alt: 'DocsStudio' })), h('div', {}, h('h1', {}, 'DocsStudio'), h('p', { class: 'muted' }, t('tagline'))), syncChip(), langSwitch()),
+    walletBanner,
+    v6Hub,
     h('div', { class: 'home-actions' }, openBtn, scanBtn, pdfToolsBtn, diffBtn, vaultBtn, giroBtn, trashBtn, backupBtn, wifiBtn),
     globalSearchInput,
     globalSearchResults,
@@ -304,10 +353,11 @@ async function home() {
     for (const m of visible) {
       const curTag = tagsMap[m.id];
       const locked = isDocLocked(m.id);
+      const inb = inboxMapNow[m.id];
       nodes.push(h('div', { class: 'recent', 'data-doc-id': m.id },
         h('button', { class: 'recent-open', onclick: () => { location.hash = '#/edit/' + m.id; } }, badge(m.type),
           h('span', { class: 'recent-text' },
-            h('strong', {}, (locked ? '🔒 ' : '') + m.name, curTag ? h('span', { class: 'doc-tag-badge' }, curTag) : null),
+            h('strong', {}, (locked ? '🔒 ' : '') + m.name, curTag ? h('span', { class: 'doc-tag-badge' }, curTag) : null, inb ? h('span', { class: 'doc-status-badge', style: { background: statusMeta(inb.status).color } }, statusMeta(inb.status).label) : null),
             h('small', {}, TYPE_INFO[m.type].label + ' · ' + new Date(m.updated).toLocaleString(locale(), { dateStyle: 'medium', timeStyle: 'short' }) + (m.size ? ' · ' + fmtSize(m.size) : '') + (clouds[m.id]?.pending ? ' · ☁️ ' + t('syncCloudOnly') : '')))),
         h('button', { class: 'icon-btn', title: 'Tag / Sef', 'aria-label': 'Tag ili Sef', onclick: async () => {
           const { choose } = await import('./ui');

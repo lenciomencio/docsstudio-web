@@ -2,6 +2,7 @@
 import { h, modal, toast } from '../ui';
 import { exportIcsEvent } from './deadlines';
 import { openGiroCodeModal } from './girocode';
+import { addBill } from './billsTracker';
 
 export interface EInvoiceParty {
   name: string;
@@ -319,6 +320,25 @@ export function openEInvoiceModal(inv: ParsedEInvoice, docName?: string) {
       }),
     }, '💳 Prikaži GiroCode QR'));
     actions.appendChild(h('button', { class: 'btn', onclick: () => copy(inv.iban!, 'IBAN') }, '📋 Kopiraj IBAN'));
+  }
+  const grossNum = parseFloat((inv.grossAmount || '').replace(',', '.'));
+  if (Number.isFinite(grossNum) && grossNum > 0) {
+    actions.appendChild(h('button', {
+      class: 'btn',
+      'data-testid': 'einvoice-save-bill-btn',
+      onclick: () => {
+        addBill({
+          vendor: inv.seller.name || docName || 'Dobavljač',
+          category: 'Ostalo',
+          dateISO: inv.issueDate || new Date().toISOString().slice(0, 10),
+          amountEur: grossNum,
+          dueDateISO: inv.dueDate,
+          paid: false,
+          note: 'E-račun ' + inv.invoiceNumber,
+        });
+        toast('Sačuvano u Račune kroz vrijeme (Neplaćeno) ✓', 2400);
+      },
+    }, '💶 Sačuvaj u Račune'));
   }
   if (inv.paymentReference) {
     actions.appendChild(h('button', { class: 'btn', onclick: () => copy(inv.paymentReference!, 'Svrha uplate') }, '📋 Kopiraj svrhu'));
