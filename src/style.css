@@ -431,3 +431,10 @@ html.android .pdf-page .textLayer, html.android .pdf-page .textLayer :is(span, b
   .split-btn-desktop { display: inline-grid; }
   body.split-view-active #app { width: 54vw; }
 }
+
+/* v2.2: top bars never clip buttons on narrow phones - Back stays fixed, the rest scrolls horizontally */
+.topbar > .icon-btn:first-child { flex: none; }
+.topbar-actions { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 4px; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; -webkit-overflow-scrolling: touch; overscroll-behavior-x: contain; padding-inline-end: 12px; touch-action: pan-x; }
+.topbar-actions::-webkit-scrollbar { display: none; }
+.topbar-actions > * { flex-shrink: 0; }
+.topbar-actions > .title-input { flex: 1 0 auto; min-width: 96px; max-width: 60vw; }

@@ -86,12 +86,14 @@ export function topbar(api: EditorApi, actions: HTMLElement[]) {
 
   return h('div', { class: 'topbar' },
     !isSplitChild ? h('button', { class: 'icon-btn', 'aria-label': t('back'), 'data-testid': 'back', onclick: () => { closeSplitView(); api.back(); }, style: { fontSize: '26px' } }, '‹') : null,
-    title,
-    switchBtn,
-    splitBtn,
-    lang,
-    ...actions,
-    ...[syncChip()].filter((x): x is HTMLElement => !!x),
+    h('div', { class: 'topbar-actions', 'data-testid': 'topbar-actions' },
+      title,
+      switchBtn,
+      splitBtn,
+      lang,
+      ...actions,
+      ...[syncChip()].filter((x): x is HTMLElement => !!x),
+    ),
   );
 }
 
