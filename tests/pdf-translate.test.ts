@@ -2,7 +2,8 @@ import { describe, it, expect } from 'vitest';
 import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { parsePageRange, translatePdfLayout, readBlocks } from '../src/core/pdfTranslate';
+import { parsePageRange, translatePdfLayout, readBlocks, translatePrompt } from '../src/core/pdfTranslate';
+import { pdfPagesText } from '../src/core/pdftext';
 
 function testFonts() {
   const dir = resolve(process.cwd(), 'public/fonts');
@@ -65,5 +66,65 @@ describe('translatePdfLayout page-range selection', () => {
     expect(p1).not.toContain('Druga');
     expect(p3).not.toContain('Druga');
     expect(p3).toContain('Dritte Seite Original');
+    expect(p2).not.toContain('Zweite Seite Original');
+  });
+});
+
+describe('overlay translation removes the source language', () => {
+  it('extractable text keeps the translation and drops the German source', async () => {
+    const src = await multiPagePdf(['Dieses Handbuch beschreibt Funktionen', 'Seite bleibt']);
+    const r = await translatePdfLayout(src, {
+      fonts: testFonts(),
+      translate: async texts => texts.map(t => t.startsWith('Dieses') ? 'Ovaj priručnik opisuje funkcije' : t),
+    });
+    const text = (await pdfPagesText(r.bytes)).map(p => p.text).join('\n');
+    expect(text).toContain('Ovaj priručnik opisuje funkcije');
+    expect(text).not.toContain('Dieses Handbuch');
+    expect(text).not.toContain('beschreibt');
+    expect(text).toContain('Seite bleibt');
+  });
+
+  it('a second translation of an already overlaid PDF leaves neither German nor the previous wording', async () => {
+    const src = await multiPagePdf(['Externer Zugriff über die Schnittstelle']);
+    const first = await PDFDocument.load(src);
+    const page = first.getPage(0);
+    const font = await first.embedFont(StandardFonts.Helvetica);
+    page.drawRectangle({ x: 38, y: 236, width: 260, height: 18, color: rgb(1, 1, 1) });
+    page.drawText('Spoljni pristup preko interfejsa', { x: 40, y: 240, size: 14, font, color: rgb(0, 0, 0) });
+    const overlaid = await first.save();
+    const before = (await pdfPagesText(overlaid))[0].text;
+    expect(before).toContain('Externer Zugriff');
+    expect(before).toContain('Spoljni pristup');
+
+    const r = await translatePdfLayout(overlaid, {
+      fonts: testFonts(),
+      translate: async texts => texts.map(() => 'Vanjski pristup preko sucelja'),
+    });
+    const text = (await pdfPagesText(r.bytes))[0].text;
+    expect(text).toContain('Vanjski pristup preko sucelja');
+    expect(text).not.toContain('Externer Zugriff');
+    expect(text).not.toContain('Spoljni pristup');
+  });
+
+  it('overflow keeps the original and does not draw the translation on top of it', async () => {
+    const src = await multiPagePdf(['Kurzer Satz']);
+    const long = 'sehr langer Text '.repeat(80).trim();
+    const r = await translatePdfLayout(src, {
+      fonts: testFonts(),
+      translate: async () => [long],
+    });
+    expect(r.overflow).toHaveLength(1);
+    const text = (await pdfPagesText(r.bytes))[0].text;
+    expect(text).toContain('Kurzer Satz');
+    expect(text).not.toContain('sehr langer Text');
+  });
+
+  it('asks for Serbian ijekavian Latin and rejects ekavian and Croatian-only wording', () => {
+    const p = translatePrompt(['Hallo'], 'srpski (ijekavica, latinica)');
+    expect(p).toMatch(/ijekavian|ijekavica/);
+    expect(p).toMatch(/ekavian/);
+    expect(p).toMatch(/tisuća/);
+    expect(p).toMatch(/njemački/);
+    expect(translatePrompt(['Hallo'], 'English')).not.toMatch(/ijekavian/);
   });
 });

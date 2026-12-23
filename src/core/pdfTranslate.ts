@@ -5,11 +5,12 @@ import { PDFDocument, PDFFont, PDFPage, degrees, rgb } from 'pdf-lib';
 import fontkit from '@pdf-lib/fontkit';
 import { openPdf } from './pdftext';
 import { hasRTL, embedRtlFont, drawRtlText, rtlWidth, type RtlFont } from './rtltext';
+import { stripTextInBoxes, type StripBox } from './pdfStripText';
 import type { PdfFonts } from './docmodel';
 
 export const MIN_FONT_PT = 6;
 export interface TLine { u: number; v: number; w: number; text: string }
-export interface TBlock { page: number; angle: number; size: number; bold: boolean; lines: TLine[]; text: string }
+export interface TBlock { page: number; angle: number; size: number; bold: boolean; lines: TLine[]; text: string; strip?: StripBox[]; paint?: number }
 export interface Overflow { page: number; original: string; translated: string }
 export interface TranslateResult { bytes: Uint8Array; pages: number; blocks: number; translated: number; overflow: Overflow[]; pagesWithoutText: number[] }
 /** Returns one translation per input text, in the same order. */
@@ -22,15 +23,70 @@ const translatable = (s: string) => {
   return letters >= 2 && !/^\s*(?:https?:\/\/|www\.)\S+\s*$|^\s*\S+@\S+\s*$|^\s*[A-Z]{2}\d{2}[\d\s]{10,}\s*$/.test(s);
 };
 
+type TextItem = { str: string; transform: number[]; width: number; bold?: boolean; paint?: number };
+const itemMetrics = (it: TextItem) => {
+  const [a, b, c, d, e, f] = it.transform;
+  const size = Math.hypot(c, d) || Math.hypot(a, b) || 1;
+  return { x: e, y: f - size * 0.28, w: Math.max(it.width, size * 0.3), h: size * 1.12, size };
+};
+const boxesOverlap = (a: StripBox, b: StripBox) => {
+  const ix = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x);
+  const iy = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y);
+  if (ix <= 0.4 || iy <= 0.4) return false;
+  const smaller = Math.min(a.w * a.h, b.w * b.h) || 1;
+  return (ix * iy) / smaller > 0.35;
+};
+/** Later paint covers earlier paint. A re-translated page keeps only the topmost wording. */
+export function visibleTextItems<T extends TextItem>(items: T[]): { visible: T[]; hidden: T[] } {
+  const boxes = items.map(itemMetrics);
+  const hidden = new Set<number>();
+  for (let i = 0; i < items.length; i++) {
+    if (!items[i].str?.trim()) continue;
+    for (let j = i + 1; j < items.length; j++) {
+      if (!items[j].str?.trim()) continue;
+      if (boxesOverlap(boxes[i], boxes[j])) { hidden.add(i); break; }
+    }
+  }
+  return { visible: items.filter((_, i) => !hidden.has(i)), hidden: items.filter((_, i) => hidden.has(i)) };
+}
+const lineStripBox = (line: TLine, size: number, angle: number): StripBox => {
+  const th = (angle * Math.PI) / 180, c = Math.cos(th), s = Math.sin(th);
+  const corners: [number, number][] = [
+    [line.u - 1.4, line.v - size * 0.32],
+    [line.u + line.w + 1.4, line.v - size * 0.32],
+    [line.u - 1.4, line.v + size * 0.86],
+    [line.u + line.w + 1.4, line.v + size * 0.86],
+  ].map(([u, v]) => [u * c - v * s, u * s + v * c]);
+  const xs = corners.map(p => p[0]), ys = corners.map(p => p[1]);
+  const x = Math.min(...xs), y = Math.min(...ys);
+  return { x, y, w: Math.max(...xs) - x, h: Math.max(...ys) - y };
+};
+const letterCount = (s: string) => (s.match(/\p{L}/gu) ?? []).length;
+const attachStripBoxes = (blocks: TBlock[], hidden: TextItem[]) => {
+  const hiddenBoxes = hidden.filter(it => it.str?.trim()).map(it => ({ it, box: itemMetrics(it) }));
+  for (const b of blocks) {
+    const boxes = b.lines.map(l => lineStripBox(l, b.size, b.angle));
+    for (const h of hiddenBoxes) if (boxes.some(box => boxesOverlap(box, h.box))) boxes.push(h.box);
+    b.strip = boxes;
+  }
+};
+/** Covered earlier layers, plus short fragments that only exist on top of those layers. */
+const buriedBoxes = (visible: TextItem[], hidden: TextItem[]): StripBox[] => {
+  const buried = hidden.filter(it => letterCount(it.str) >= 1).map(itemMetrics);
+  const fragments = visible.filter(it => it.str?.trim() && letterCount(it.str) < 2).map(itemMetrics)
+    .filter(box => buried.some(h => boxesOverlap(box, h)));
+  return [...buried, ...fragments];
+};
+
 /** Groups the text items of one page into blocks. Coordinates are in a frame rotated with the text (u along, v up). */
-export function groupBlocks(items: { str: string; transform: number[]; width: number; bold?: boolean }[], page: number): TBlock[] {
-  type Seg = TLine & { size: number; angle: number; bold: boolean };
+export function groupBlocks(items: { str: string; transform: number[]; width: number; bold?: boolean; paint?: number }[], page: number): TBlock[] {
+  type Seg = TLine & { size: number; angle: number; bold: boolean; paint: number };
   const segs: Seg[] = [];
-  const src = items.filter(i => i.str?.trim()).map(i => {
+  const src = items.filter(i => i.str?.trim()).map((i, idx) => {
     const [a, b, , , e, f] = i.transform;
     const th = Math.atan2(b, a);
     const c = Math.cos(th), s = Math.sin(th);
-    return { str: i.str, w: i.width, size: Math.hypot(i.transform[2], i.transform[3]) || Math.hypot(a, b), angle: Math.round((th * 180) / Math.PI * 10) / 10, u: e * c + f * s, v: -e * s + f * c, bold: !!i.bold };
+    return { str: i.str, w: i.width, size: Math.hypot(i.transform[2], i.transform[3]) || Math.hypot(a, b), angle: Math.round((th * 180) / Math.PI * 10) / 10, u: e * c + f * s, v: -e * s + f * c, bold: !!i.bold, paint: i.paint ?? idx };
   }).sort((x, y) => x.angle - y.angle || (Math.abs(y.v - x.v) > 1.5 ? y.v - x.v : x.u - y.u));
   for (const it of src) {
     const last = segs[segs.length - 1];
@@ -40,7 +96,7 @@ export function groupBlocks(items: { str: string; transform: number[]; width: nu
     if (last && last.angle === it.angle && Math.abs(last.v - it.v) <= Math.max(1.5, it.size * 0.3) && Math.abs(last.size - it.size) < it.size * 0.35 && gap > -it.size && gap < it.size * (runsOn ? 1.8 : 1.1)) {
       last.text += (gap > it.size * 0.15 && !/\s$/.test(last.text) && !/^\s/.test(it.str) ? ' ' : '') + it.str;
       last.w = it.u + it.w - last.u;
-    } else segs.push({ text: it.str, u: it.u, v: it.v, w: it.w, size: it.size, angle: it.angle, bold: it.bold });
+    } else segs.push({ text: it.str, u: it.u, v: it.v, w: it.w, size: it.size, angle: it.angle, bold: it.bold, paint: it.paint });
   }
   const blocks: TBlock[] = [];
   for (const s of segs) {
@@ -49,10 +105,11 @@ export function groupBlocks(items: { str: string; transform: number[]; width: nu
       const p = k.lines[k.lines.length - 1];
       const dv = p.v - s.v;
       return k.angle === s.angle && k.bold === s.bold && Math.abs(k.size - s.size) < 0.6 && Math.abs(k.lines[0].u - s.u) < s.size * 0.6 && dv > s.size * 0.7 && dv < s.size * 1.8
+        && s.paint >= (k.paint ?? 0)
         && (/^\p{Ll}/u.test(s.text.trim()) || (p.text.trim().length >= 45 && !/[:]$/.test(p.text.trim())));
     });
     const line = { u: s.u, v: s.v, w: s.w, text: s.text };
-    if (b) b.lines.push(line); else blocks.push({ page, angle: s.angle, size: s.size, bold: s.bold, lines: [line], text: '' });
+    if (b) { b.lines.push(line); b.paint = Math.max(b.paint ?? 0, s.paint); } else blocks.push({ page, angle: s.angle, size: s.size, bold: s.bold, lines: [line], text: '', paint: s.paint });
   }
   for (const b of blocks) b.text = b.lines.reduce((t, l) => (/\p{L}-$/u.test(t) && /^\p{Ll}/u.test(l.text.trim()) ? t.slice(0, -1) + l.text.trim() : (t ? t + ' ' : '') + l.text.trim()), '').replace(/\s+/g, ' ').trim();
   return blocks;
@@ -116,10 +173,11 @@ export function formatPages(pages: number[], dash = '–'): string {
   return out.join(', ');
 }
 
-export async function readBlocks(bytes: Uint8Array, pageNums?: number[]): Promise<{ blocks: TBlock[]; pages: number; pagesWithoutText: number[] }> {
+export async function readBlocks(bytes: Uint8Array, pageNums?: number[]): Promise<{ blocks: TBlock[]; pages: number; pagesWithoutText: number[]; buried: Map<number, StripBox[]> }> {
   const doc = await openPdf(bytes);
   const blocks: TBlock[] = [];
   const none: number[] = [];
+  const buried = new Map<number, StripBox[]>();
   const pages = doc.numPages;
   const targets = pageNums
     ? [...new Set(pageNums.map(n => Math.round(n)).filter(n => n >= 1 && n <= pages))].sort((a, b) => a - b)
@@ -133,13 +191,17 @@ export async function readBlocks(bytes: Uint8Array, pageNums?: number[]): Promis
         await page.getOperatorList();
         for (const it of tc.items) if (it.fontName && !bold.has(it.fontName) && page.commonObjs.has(it.fontName)) { const f = page.commonObjs.get(it.fontName); bold.set(it.fontName, !!f?.bold || /bold|black|heavy/i.test(f?.name ?? '')); }
       } catch { /* bold stays unknown */ }
-      const b = groupBlocks(tc.items.map((i: any) => ({ ...i, bold: bold.get(i.fontName) })), n);
+      const items = tc.items.map((i: any, paint: number) => ({ ...i, bold: bold.get(i.fontName), paint }));
+      const { visible, hidden } = visibleTextItems(items);
+      const b = groupBlocks(visible, n);
+      attachStripBoxes(b, hidden);
+      buried.set(n, buriedBoxes(visible, hidden));
       if (!b.length) none.push(n);
       blocks.push(...b);
       page.cleanup();
     }
   } finally { await doc.loadingTask?.destroy?.(); }
-  return { blocks, pages, pagesWithoutText: none };
+  return { blocks, pages, pagesWithoutText: none, buried };
 }
 
 type Measure = (s: string, size: number) => number;
@@ -174,7 +236,7 @@ export function fitText(text: string, width: number, height: number, size: numbe
 export async function translatePdfLayout(input: Uint8Array, o: { translate: Translator; fonts: PdfFonts; mode?: 'overlay' | 'bilingual'; sampleBg?: BgSampler; onProgress?: (done: number, total: number) => void; annexTitle?: string; pages?: number[] }): Promise<TranslateResult> {
   if (o.pages && !o.pages.length) throw new Error('NO_PAGES');
   const original = input.slice(); // private copy: nothing below can reach the caller's bytes
-  const { blocks, pages, pagesWithoutText } = await readBlocks(original, o.pages);
+  const { blocks, pages, pagesWithoutText, buried } = await readBlocks(original, o.pages);
   const todo = blocks.filter(b => translatable(b.text));
   const uniq = [...new Set(todo.map(b => b.text))];
   const map = new Map<string, string>();
@@ -194,10 +256,11 @@ export async function translatePdfLayout(input: Uint8Array, o: { translate: Tran
   let reg: PDFFont | undefined, boldF: PDFFont | undefined, rtl: RtlFont | undefined;
   const overflow: Overflow[] = [];
   let translated = 0;
+  type Pending = { b: TBlock; tr: string; fit: { size: number; lines: string[] }; font?: PDFFont; isR: boolean; u0: number; u1: number; top: number };
+  const pending: Pending[] = [];
   for (const b of todo) {
     const tr = map.get(b.text);
     if (!tr || tr === b.text) continue;
-    const page = doc.getPage(b.page - 1);
     const isR = hasRTL(tr);
     if (isR && !o.fonts.arabic) { overflow.push({ page: b.page, original: b.text, translated: tr }); continue; }
     if (isR) rtl ??= await embedRtlFont(doc, o.fonts.arabic!);
@@ -219,7 +282,21 @@ export async function translatePdfLayout(input: Uint8Array, o: { translate: Tran
     const height = b.size + (top - Math.min(bot, floor));
     const fit = fitText(tr, right - u0, b.size + (top - bot), b.size, m, Math.max(MIN_FONT_PT, b.size * 0.8)) ?? fitText(tr, right - u0, height, b.size, m);
     if (!fit) { overflow.push({ page: b.page, original: b.text, translated: tr }); continue; } // the original text stays visible
-
+    pending.push({ b, tr, fit, font, isR, u0, u1, top });
+  }
+  // Remove source glyphs (and any earlier translation painted in the same place) before drawing.
+  const stripByPage = new Map<number, StripBox[]>();
+  for (const p of pending) {
+    const boxes = p.b.strip?.length ? p.b.strip : p.b.lines.map(l => lineStripBox(l, p.b.size, p.b.angle));
+    stripByPage.set(p.b.page, [...(stripByPage.get(p.b.page) ?? []), ...boxes]);
+  }
+  for (const [pageNo, boxes] of buried) if (stripByPage.has(pageNo)) stripByPage.set(pageNo, [...(stripByPage.get(pageNo) ?? []), ...boxes]);
+  for (const [pageNo, boxes] of stripByPage) {
+    try { stripTextInBoxes(doc, pageNo - 1, boxes); } catch { /* keep going: cover rectangles still hide leftovers */ }
+  }
+  for (const p of pending) {
+    const { b, fit, font, isR, u0, u1, top } = p;
+    const page = doc.getPage(b.page - 1);
     const th = (b.angle * Math.PI) / 180, c = Math.cos(th), s = Math.sin(th);
     const at = (u: number, v: number): [number, number] => [u * c - v * s, u * s + v * c];
     const pad = 0.6;
@@ -292,6 +369,14 @@ export function parseNumbered(reply: string, n: number): string[] {
   while ((m = re.exec(reply)) !== null) { const i = Number(m[1]) - 1; if (i >= 0 && i < n) out[i] = m[2].trim(); }
   return out;
 }
-export const translatePrompt = (texts: string[], langName: string) =>
-  'Translate every numbered text into ' + langName + '. Keep the numbers [[1]], [[2]] and keep marks like ⟦1⟧, all figures, dates and amounts exactly as they are. Be concise so the text fits the same space. Reply only with the numbered translations.\n\n'
-  + texts.map((t, i) => '[[' + (i + 1) + ']] ' + t).join('\n');
+const serbianLatin = (langName: string) => /ijekavica|latinica|serbian latin|srpski \(ijekav/i.test(langName) && !/ćiril|ciril|cyril/i.test(langName);
+const serbianCyrillic = (langName: string) => /ćiril|ciril|cyrillic/i.test(langName);
+export const translatePrompt = (texts: string[], langName: string) => {
+  let rules = 'Translate every numbered text into ' + langName + '. Keep the numbers [[1]], [[2]] and keep marks like ⟦1⟧, all figures, dates and amounts exactly as they are. Be concise so the text fits the same space. Reply only with the numbered translations.';
+  if (serbianLatin(langName)) {
+    rules += ' Write Serbian ijekavian (ijekavica) in Latin script. Use ijekavian forms such as mlijeko, vrijeme, djeca, promjena, njemački, rješenje, vidjeti. Do not use ekavian (mleko, vreme, promena, nemački, rešenje, videti). Do not use Croatian-only wording where Serbian differs: write hiljada not tisuća, sedmica or nedjelja not tjedan, tačno not točno, preduzeće not tvrtka, voz not vlak, and similarly for other Serbian vs Croatian pairs.';
+  } else if (serbianCyrillic(langName)) {
+    rules += ' Write Serbian ijekavian (ијекавица) in Cyrillic script. Do not use ekavian forms and do not use Croatian-only wording where Serbian differs.';
+  }
+  return rules + '\n\n' + texts.map((t, i) => '[[' + (i + 1) + ']] ' + t).join('\n');
+};
