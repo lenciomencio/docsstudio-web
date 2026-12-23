@@ -181,6 +181,22 @@ describe('overlay translation removes the source language', () => {
     expect(text).not.toContain('Sichtbarer Satz');
   });
 
+  it('keeps a date that sits directly under a translated label', async () => {
+    const d = await PDFDocument.create();
+    const page = d.addPage([400, 300]);
+    const font = await d.embedFont(StandardFonts.Helvetica);
+    page.drawText('Deutsch (de)', { x: 280, y: 55, size: 9, font });
+    page.drawText('12/2001', { x: 300, y: 45, size: 9, font });
+    const r = await translatePdfLayout(await d.save(), {
+      fonts: testFonts(),
+      translate: async texts => texts.map(t => t.startsWith('Deutsch') ? 'Njemački (de)' : t),
+    });
+    const text = (await pdfPagesText(r.bytes))[0].text;
+    expect(text).toContain('Njemački (de)');
+    expect(text).toContain('12/2001');
+    expect(text).not.toContain('Deutsch (de)');
+  });
+
   it('asks for Serbian ijekavian Latin and rejects ekavian and Croatian-only wording', () => {
     const p = translatePrompt(['Hallo'], 'srpski (ijekavica, latinica)');
     expect(p).toMatch(/ijekavian|ijekavica/);

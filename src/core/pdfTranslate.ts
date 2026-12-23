@@ -52,10 +52,10 @@ export function visibleTextItems<T extends TextItem>(items: T[]): { visible: T[]
 const lineStripBox = (line: TLine, size: number, angle: number): StripBox => {
   const th = (angle * Math.PI) / 180, c = Math.cos(th), s = Math.sin(th);
   const corners: [number, number][] = [
-    [line.u - 1.4, line.v - size * 0.32],
-    [line.u + line.w + 1.4, line.v - size * 0.32],
-    [line.u - 1.4, line.v + size * 0.86],
-    [line.u + line.w + 1.4, line.v + size * 0.86],
+    [line.u - 1.2, line.v - size * 0.18],
+    [line.u + line.w + 1.2, line.v - size * 0.18],
+    [line.u - 1.2, line.v + size * 0.78],
+    [line.u + line.w + 1.2, line.v + size * 0.78],
   ].map(([u, v]) => [u * c - v * s, u * s + v * c]);
   const xs = corners.map(p => p[0]), ys = corners.map(p => p[1]);
   const x = Math.min(...xs), y = Math.min(...ys);
@@ -255,7 +255,7 @@ export function fitText(text: string, width: number, height: number, size: numbe
 export async function translatePdfLayout(input: Uint8Array, o: { translate: Translator; fonts: PdfFonts; mode?: 'overlay' | 'bilingual'; sampleBg?: BgSampler; onProgress?: (done: number, total: number) => void; annexTitle?: string; pages?: number[] }): Promise<TranslateResult> {
   if (o.pages && !o.pages.length) throw new Error('NO_PAGES');
   const original = input.slice(); // private copy: nothing below can reach the caller's bytes
-  const { blocks, pages, pagesWithoutText, buried } = await readBlocks(original, o.pages);
+  const { blocks, pages, pagesWithoutText } = await readBlocks(original, o.pages);
   const todo = blocks.filter(b => translatable(b.text));
   const uniq = [...new Set(todo.map(b => b.text))];
   const map = new Map<string, string>();
@@ -309,9 +309,17 @@ export async function translatePdfLayout(input: Uint8Array, o: { translate: Tran
     const boxes = p.b.strip?.length ? p.b.strip : p.b.lines.map(l => lineStripBox(l, p.b.size, p.b.angle));
     stripByPage.set(p.b.page, [...(stripByPage.get(p.b.page) ?? []), ...boxes]);
   }
-  for (const [pageNo, boxes] of buried) if (stripByPage.has(pageNo)) stripByPage.set(pageNo, [...(stripByPage.get(pageNo) ?? []), ...boxes]);
+  // Buried layers are already attached to the block being replaced. Do not strip the
+  // whole page: overflow text and neighbouring dates must stay.
+  const pendingBlocks = new Set(pending.map(p => p.b));
+  const keepByPage = new Map<number, StripBox[]>();
+  for (const b of blocks) {
+    if (pendingBlocks.has(b)) continue;
+    const boxes = b.lines.map(l => lineStripBox(l, b.size, b.angle));
+    keepByPage.set(b.page, [...(keepByPage.get(b.page) ?? []), ...boxes]);
+  }
   for (const [pageNo, boxes] of stripByPage) {
-    try { stripTextInBoxes(doc, pageNo - 1, boxes); } catch { /* keep going: cover rectangles still hide leftovers */ }
+    try { stripTextInBoxes(doc, pageNo - 1, boxes, keepByPage.get(pageNo) ?? []); } catch { /* keep going: cover rectangles still hide leftovers */ }
   }
   for (const p of pending) {
     const { b, fit, font, isR, u0, u1, top } = p;
@@ -323,7 +331,7 @@ export async function translatePdfLayout(input: Uint8Array, o: { translate: Tran
     const bg = (await o.sampleBg?.(b.page, [at(first.u, first.v - b.size * 0.2), at(first.u + first.w, first.v + b.size * 0.8)]).catch(() => null)) ?? [1, 1, 1];
     for (const l of b.lines) {
       const [x, y] = at(l.u - pad, l.v - b.size * 0.24);
-      page.drawRectangle({ x, y, width: l.w + 2 * pad, height: b.size * 1.08, rotate: degrees(b.angle), color: rgb(bg[0], bg[1], bg[2]) });
+      page.drawRectangle({ x, y: y + b.size * 0.06, width: l.w + 2 * pad, height: b.size * 0.92, rotate: degrees(b.angle), color: rgb(bg[0], bg[1], bg[2]) });
     }
     const dark = bg[0] * 0.3 + bg[1] * 0.59 + bg[2] * 0.11 < 0.5;
     const color = dark ? rgb(1, 1, 1) : rgb(0.07, 0.07, 0.09);

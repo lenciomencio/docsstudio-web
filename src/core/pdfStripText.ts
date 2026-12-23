@@ -288,7 +288,13 @@ function readArray(toks: Tok[], start: number): { items: Tok[]; next: number } {
   return { items, next: i < toks.length ? i + 1 : i };
 }
 
-function rewrite(toks: Tok[], boxes: StripBox[], resources: PDFDict | undefined, doc: PDFDocument, fonts: Map<string, FontInfo>): string {
+function originKept(g: GState, keep: StripBox[]): boolean {
+  if (!keep.length) return false;
+  const [x, y] = apply(mul(g.ctm, g.tm), 0, g.ts);
+  return keep.some(b => x >= b.x - 0.4 && x <= b.x + b.w + 0.4 && y >= b.y - 0.4 && y <= b.y + b.h + 0.4);
+}
+
+function rewrite(toks: Tok[], boxes: StripBox[], resources: PDFDict | undefined, doc: PDFDocument, fonts: Map<string, FontInfo>, keep: StripBox[] = []): string {
   const gs: GState = {
     ctm: [...IDENT] as Mat, fontName: '', fontSize: 0, tc: 0, tw: 0, tz: 100, tl: 0, ts: 0, tr: 0,
     tm: [...IDENT] as Mat, tlm: [...IDENT] as Mat,
@@ -305,7 +311,7 @@ function rewrite(toks: Tok[], boxes: StripBox[], resources: PDFDict | undefined,
 
   const paint = (bytes: Uint8Array): boolean => {
     const adv = showAdvance(gs, bytes);
-    const remove = gs.tr !== 3 && gs.tr !== 7 && boxes.length > 0 && hits(adv.box, boxes);
+    const remove = gs.tr !== 3 && gs.tr !== 7 && boxes.length > 0 && hits(adv.box, boxes) && !originKept(gs, keep);
     applyAdvance(gs, adv.tx, adv.ty);
     if (remove) {
       const th = gs.tz / 100 || 1;
@@ -398,7 +404,7 @@ function rewrite(toks: Tok[], boxes: StripBox[], resources: PDFDict | undefined,
           rebuilt.push(it.raw);
         } else if (it.k === 's' && it.s) {
           const adv = showAdvance(gs, it.s);
-          const remove = gs.tr !== 3 && gs.tr !== 7 && boxes.length > 0 && hits(adv.box, boxes);
+          const remove = gs.tr !== 3 && gs.tr !== 7 && boxes.length > 0 && hits(adv.box, boxes) && !originKept(gs, keep);
           applyAdvance(gs, adv.tx, adv.ty);
           if (remove) {
             anyRemoved = true;
@@ -461,13 +467,13 @@ function concatContents(doc: PDFDocument, page: PDFPage): Uint8Array {
 }
 
 /** Strip painted text whose glyphs intersect any of the boxes (PDF user space). */
-export function stripTextInBoxes(doc: PDFDocument, pageIndex: number, boxes: StripBox[]): void {
+export function stripTextInBoxes(doc: PDFDocument, pageIndex: number, boxes: StripBox[], keep: StripBox[] = []): void {
   if (!boxes.length) return;
   const page = doc.getPage(pageIndex);
   const raw = concatContents(doc, page);
   if (!raw.length) return;
   const toks = tokenize(raw);
-  const rewritten = rewrite(toks, boxes, pageResources(page), doc, new Map());
+  const rewritten = rewrite(toks, boxes, pageResources(page), doc, new Map(), keep);
   const stream = doc.context.flateStream(rewritten);
   page.node.set(PDFName.of('Contents'), doc.context.register(stream));
 }
