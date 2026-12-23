@@ -66,10 +66,10 @@ describe('AI provider failover', () => {
       expect(r.url).toBe(url);
       expect(JSON.parse(r.init.body as string).model).toBe(AI_PROVIDERS[p as keyof typeof ep].defaultModel);
     }
-    expect(AI_FAILOVER_ORDER).toEqual(['gemini', 'groq', 'mistral', 'cerebras', 'openrouter', 'github', 'sambanova', 'deepseek', 'xai']);
+    expect(AI_FAILOVER_ORDER).toEqual(['gemini', 'groq', 'openrouter', 'github', 'sambanova', 'mistral', 'cerebras', 'deepseek', 'xai']);
     setSettings({ provider: 'groq', model: '', apiKeys: { groq: 'q', mistral: 'm', cerebras: 'c', github: 'h', sambanova: 's', deepseek: 'd' } });
     mockFetch({ groq: () => err(429), mistral: () => err(429), cerebras: () => err(503), github: () => err(402, 'credit'), sambanova: () => ok('sambanova', 'SN'), deepseek: () => ok('deepseek', 'X') });
     expect(await callAi('groq', 'q', '', msgs)).toBe('SN');
-    expect(calls.map(c => c.p + ':' + c.model)).toEqual(['groq:openai/gpt-oss-20b', 'mistral:mistral-small-latest', 'cerebras:llama-3.3-70b', 'github:openai/gpt-4.1-mini', 'sambanova:Meta-Llama-3.3-70B-Instruct']);
+    expect(calls.map(c => c.p + ':' + c.model)).toEqual(['groq:openai/gpt-oss-20b', 'github:openai/gpt-4.1-mini', 'sambanova:Meta-Llama-3.3-70B-Instruct']);
   });
 });

@@ -36,6 +36,8 @@ export interface AndroidBridge {
   setSecureScreen?(enabled: boolean): void;
   /** v7.0+: Native Android PrintManager printing from the WebView */
   printCurrentPage?(jobName: string): void;
+  /** v7.2.6+: Local 127.0.0.1 HTTP proxy for CORS-blocked AI providers (GitHub Models, SambaNova, etc.) */
+  getAiProxyUrl?(): string;
 }
 
 export const bridge: AndroidBridge | undefined = typeof window !== 'undefined' ? (window as any).DocsAndroid : undefined;
@@ -44,6 +46,16 @@ export const isAndroid = !!bridge;
 /** Dynamic lookup so tests or late-injected bridges are also picked up. */
 export function getAndroidBridge(): AndroidBridge | undefined {
   return bridge ?? (typeof window !== 'undefined' ? (window as any).DocsAndroid : undefined);
+}
+
+/** Returns the native Android 127.0.0.1 AI proxy URL when running inside DocsStudio APK, or null in browsers. */
+export function getAndroidAiProxyUrl(): string | null {
+  try {
+    const url = getAndroidBridge()?.getAiProxyUrl?.()?.trim() || '';
+    return /^http:\/\/127\.0\.0\.1:\d+\/ai-proxy$/.test(url) ? url : null;
+  } catch {
+    return null;
+  }
 }
 
 let secureScreenRefs = 0;

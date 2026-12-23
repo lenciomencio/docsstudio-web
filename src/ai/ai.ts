@@ -4,7 +4,7 @@
 // SECURITY: User API keys are stored ONLY in localStorage on this device.
 // They are NEVER stored in IndexedDB, NEVER synced to Google Drive, and NEVER embedded in builds.
 
-import { bridge, bytesToBase64, copyTextToClipboard } from '../android';
+import { bridge, bytesToBase64, copyTextToClipboard, getAndroidAiProxyUrl } from '../android';
 import { toast } from '../ui';
 import { t71 } from '../i18n71';
 
@@ -78,7 +78,7 @@ export const AI_PROVIDERS: Record<AiProviderId, AiProviderInfo> = {
 };
 
 /** Order of the provider lists: Gemini, the other free tiers, paid-only APIs, the local server last. */
-export const AI_PROVIDER_ORDER: readonly AiProviderId[] = ['gemini', 'groq', 'openrouter', 'mistral', 'cerebras', 'github', 'sambanova', 'deepseek', 'xai', 'local'];
+export const AI_PROVIDER_ORDER: readonly AiProviderId[] = ['gemini', 'groq', 'openrouter', 'github', 'sambanova', 'mistral', 'cerebras', 'deepseek', 'xai', 'local'];
 
 /** Models a service has switched off. A saved copy of one of these falls back to the current default. */
 const RETIRED_MODELS: Partial<Record<AiProviderId, readonly string[]>> = { groq: ['llama-3.3-70b-versatile'] };
@@ -307,6 +307,9 @@ export class AiEmptyError extends Error {
 export class AiHttpError extends Error {
   constructor(message: string, public status: number) { super(message); this.name = 'AiHttpError'; }
 }
+export class AiCorsError extends Error {
+  constructor(message: string) { super(message); this.name = 'AiCorsError'; }
+}
 
 /** Some services (OpenRouter) report a failure inside an HTTP 200 answer. */
 function errorInBody(json: any): AiHttpError | null {
@@ -330,7 +333,7 @@ export function parseAiResponse(provider: AiProviderId, json: any): string {
 }
 
 /** Cloud failover order: free-friendly tiers first. Never contains 'local'. */
-export const AI_FAILOVER_ORDER: AiProviderId[] = ['gemini', 'groq', 'mistral', 'cerebras', 'openrouter', 'github', 'sambanova', 'deepseek', 'xai'];
+export const AI_FAILOVER_ORDER: AiProviderId[] = ['gemini', 'groq', 'openrouter', 'github', 'sambanova', 'mistral', 'cerebras', 'deepseek', 'xai'];
 
 const QUOTA_RE = /quota|rate.?limit|too many requests|credit|balance|exhaust|insufficient|billing|limit reached/i;
 
@@ -342,7 +345,7 @@ export function isFailoverError(e: unknown): boolean {
   const err = e as { name?: string; status?: number; message?: string } | null;
   if (!err) return false;
   if (err.name === 'AbortError') return false;
-  if (err.name === 'AiEmptyError') return true;
+  if (err.name === 'AiEmptyError' || err.name === 'AiCorsError') return true;
   const msg = String(err.message ?? '');
   if (typeof err.status === 'number') {
     if ([402, 404, 410, 429, 500, 502, 503, 504].includes(err.status)) return true;
@@ -354,12 +357,48 @@ export function isFailoverError(e: unknown): boolean {
   return QUOTA_RE.test(msg);
 }
 
+/** Providers that block direct browser/WebView CORS requests and must use the native Android proxy when available. */
+const ANDROID_PROXY_PROVIDERS: ReadonlySet<AiProviderId> = new Set(['github', 'sambanova']);
+
+function toAndroidProxyRequest(req: BuiltRequest, proxyUrl: string): BuiltRequest {
+  const headers: Record<string, string> = {
+    ...((req.init.headers as Record<string, string>) || {}),
+    'X-Target-Url': req.url,
+  };
+  return { url: proxyUrl, init: { ...req.init, headers } };
+}
+
+function isFetchNetworkError(e: unknown): boolean {
+  const err = e as { name?: string; message?: string } | null;
+  if (!err || err.name === 'AbortError') return false;
+  if (err.name === 'TypeError') return true;
+  return /failed to fetch|networkerror|load failed/i.test(String(err.message ?? ''));
+}
+
 async function callAiOnce(provider: AiProviderId, apiKey: string, model: string, messages: AiMessage[], docContext: string | undefined, extra: AiExtra, localUrl?: string): Promise<string> {
   if (provider !== 'local' && !apiKey.trim()) throw new Error(t71('aiNeedKey'));
   const req = buildAiRequest(provider, apiKey.trim(), model, messages, docContext, localUrl, extra);
+  const proxyUrl = provider !== 'local' ? getAndroidAiProxyUrl() : null;
   let res: Response;
-  try { res = await fetch(req.url, req.init); }
-  catch (e) { throw provider === 'local' ? new Error(t71('localNoAnswer')) : e; }
+  if (proxyUrl && ANDROID_PROXY_PROVIDERS.has(provider)) {
+    const proxied = toAndroidProxyRequest(req, proxyUrl);
+    res = await fetch(proxied.url, proxied.init);
+  } else {
+    try {
+      res = await fetch(req.url, req.init);
+    } catch (e) {
+      if (provider === 'local') throw new Error(t71('localNoAnswer'));
+      if (proxyUrl && isFetchNetworkError(e)) {
+        const proxied = toAndroidProxyRequest(req, proxyUrl);
+        res = await fetch(proxied.url, proxied.init);
+      } else if (!proxyUrl && ANDROID_PROXY_PROVIDERS.has(provider) && isFetchNetworkError(e)) {
+        const label = AI_PROVIDERS[provider].name.replace(/\s*\([^)]*\)\s*$/, '');
+        throw new AiCorsError(`${label} blokira direktne zahtjeve iz web browsera (CORS). Koristi ga u DocsStudio Android aplikaciji.`);
+      } else {
+        throw e;
+      }
+    }
+  }
   const json = await res.json().catch(() => null);
   if (!res.ok) {
     const errMsg = json?.error?.message || json?.message || (typeof json?.error === 'string' ? json.error : 'HTTP ' + res.status);

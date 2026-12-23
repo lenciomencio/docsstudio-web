@@ -16,7 +16,7 @@ const NOW = new Date(2026, 11, 23, 12);
 
 describe('AI providers', () => {
   it('free tier first, paid next, local last; Groq default model', () => {
-    expect(AI_PROVIDER_ORDER).toEqual(['gemini', 'groq', 'openrouter', 'mistral', 'cerebras', 'github', 'sambanova', 'deepseek', 'xai', 'local']);
+    expect(AI_PROVIDER_ORDER).toEqual(['gemini', 'groq', 'openrouter', 'github', 'sambanova', 'mistral', 'cerebras', 'deepseek', 'xai', 'local']);
     expect(new Set(AI_PROVIDER_ORDER)).toEqual(new Set(Object.keys(AI_PROVIDERS)));
     expect(AI_PROVIDERS.groq.defaultModel).toBe('openai/gpt-oss-20b');
   });
