@@ -38,6 +38,8 @@ export interface AndroidBridge {
   printCurrentPage?(jobName: string): void;
   /** v7.2.6+: Local 127.0.0.1 HTTP proxy for CORS-blocked AI providers (SambaNova, etc.) */
   getAiProxyUrl?(): string;
+  /** v7.2.8+: native HTTPS POST for CORS-blocked AI providers. Returns JSON {"status","contentType","body"} or {"error"}. */
+  aiFetch?(targetUrl: string, headersJson: string, body: string): string;
 }
 
 export const bridge: AndroidBridge | undefined = typeof window !== 'undefined' ? (window as any).DocsAndroid : undefined;
@@ -123,4 +125,16 @@ export function base64ToBytes(b64: string): Uint8Array {
   const out = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
   return out;
+}
+
+export type AndroidAiFetch = (targetUrl: string, headersJson: string, body: string) => string;
+
+/** Returns the native Android HTTPS AI call (7.2.8+) when running inside the DocsStudio APK, or null. */
+export function getAndroidAiFetch(): AndroidAiFetch | null {
+  try {
+    const b = getAndroidBridge();
+    return b && typeof b.aiFetch === 'function' ? (u, h, body) => b.aiFetch!(u, h, body) : null;
+  } catch {
+    return null;
+  }
 }

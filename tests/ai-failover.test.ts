@@ -70,6 +70,6 @@ describe('AI provider failover', () => {
     setSettings({ provider: 'groq', model: '', apiKeys: { groq: 'q', mistral: 'm', cerebras: 'c', sambanova: 's', deepseek: 'd' } });
     mockFetch({ groq: () => err(429), mistral: () => err(429), cerebras: () => err(503), sambanova: () => ok('sambanova', 'SN'), deepseek: () => ok('deepseek', 'X') });
     expect(await callAi('groq', 'q', '', msgs)).toBe('SN');
-    expect(calls.map(c => c.p + ':' + c.model)).toEqual(['groq:openai/gpt-oss-20b', 'sambanova:Meta-Llama-3.3-70B-Instruct']);
+    expect(calls.map(c => c.p + ':' + c.model)).toEqual(['groq:openai/gpt-oss-20b', 'sambanova:gpt-oss-120b']);
   });
 });

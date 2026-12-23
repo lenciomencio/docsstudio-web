@@ -4,7 +4,7 @@
 // SECURITY: User API keys are stored ONLY in localStorage on this device.
 // They are NEVER stored in IndexedDB, NEVER synced to Google Drive, and NEVER embedded in builds.
 
-import { bridge, bytesToBase64, copyTextToClipboard, getAndroidAiProxyUrl } from '../android';
+import { bridge, bytesToBase64, copyTextToClipboard, getAndroidAiProxyUrl, getAndroidAiFetch } from '../android';
 import { toast } from '../ui';
 import { t71 } from '../i18n71';
 
@@ -48,7 +48,7 @@ export const AI_PROVIDERS: Record<AiProviderId, AiProviderInfo> = {
   },
   mistral: { id: 'mistral', name: 'Mistral (besplatni tier)', badge: 'Mistral', defaultModel: 'mistral-small-latest', keyPlaceholder: '...', helpUrl: 'https://console.mistral.ai/api-keys/' },
   cerebras: { id: 'cerebras', name: 'Cerebras (besplatni tier)', badge: 'Cerebras', defaultModel: 'llama-3.3-70b', keyPlaceholder: 'csk-...', helpUrl: 'https://cloud.cerebras.ai/' },
-  sambanova: { id: 'sambanova', name: 'SambaNova (besplatni tier)', badge: 'SambaNova', defaultModel: 'Meta-Llama-3.3-70B-Instruct', keyPlaceholder: '...', helpUrl: 'https://cloud.sambanova.ai/apis' },
+  sambanova: { id: 'sambanova', name: 'SambaNova (besplatni tier)', badge: 'SambaNova', defaultModel: 'gpt-oss-120b', keyPlaceholder: '...', helpUrl: 'https://cloud.sambanova.ai/apis' },
   deepseek: {
     id: 'deepseek',
     name: 'DeepSeek API',
@@ -80,7 +80,7 @@ export const AI_PROVIDERS: Record<AiProviderId, AiProviderInfo> = {
 export const AI_PROVIDER_ORDER: readonly AiProviderId[] = ['gemini', 'groq', 'openrouter', 'sambanova', 'mistral', 'cerebras', 'deepseek', 'xai', 'local'];
 
 /** Models a service has switched off. A saved copy of one of these falls back to the current default. */
-const RETIRED_MODELS: Partial<Record<AiProviderId, readonly string[]>> = { groq: ['llama-3.3-70b-versatile'] };
+const RETIRED_MODELS: Partial<Record<AiProviderId, readonly string[]>> = { groq: ['llama-3.3-70b-versatile'], sambanova: ['Meta-Llama-3.3-70B-Instruct'] };
 
 export interface AiSettings {
   provider: AiProviderId;
@@ -374,23 +374,69 @@ function isFetchNetworkError(e: unknown): boolean {
   return /failed to fetch|networkerror|load failed/i.test(String(err.message ?? ''));
 }
 
+/** How long one AI request may take before DocsStudio stops waiting (so "Testiraj vezu" never stays on "Radim…"). */
+export const AI_REQUEST_TIMEOUT_MS = 60_000;
+export class AiTimeoutError extends Error {
+  constructor(message: string) { super(message); this.name = 'AiTimeoutError'; }
+}
+const timeoutMessage = () => 'AI servis nije odgovorio u roku od ' + Math.round(AI_REQUEST_TIMEOUT_MS / 1000) + ' sekundi. Provjeri internet vezu i pokušaj ponovo.';
+
+async function fetchWithTimeout(url: string, init: RequestInit): Promise<Response> {
+  if (typeof AbortController === 'undefined') return fetch(url, init);
+  const ctl = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => { timedOut = true; ctl.abort(); }, AI_REQUEST_TIMEOUT_MS);
+  try {
+    return await fetch(url, { ...init, signal: ctl.signal });
+  } catch (e) {
+    if (timedOut) throw new AiTimeoutError(timeoutMessage());
+    throw e;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Sends the request through the native Android HTTPS call (no localhost HTTP, no CORS). */
+function callViaNativeAndroid(nativeFetch: (u: string, h: string, b: string) => string, req: BuiltRequest): Response {
+  let raw: string;
+  try {
+    raw = nativeFetch(req.url, JSON.stringify(req.init.headers ?? {}), typeof req.init.body === 'string' ? req.init.body : '');
+  } catch (e) {
+    throw new Error('Android AI veza nije uspjela: ' + ((e as Error)?.message || String(e)));
+  }
+  let parsed: { status?: unknown; contentType?: unknown; body?: unknown; error?: unknown } | null = null;
+  try { parsed = JSON.parse(raw || 'null'); } catch { parsed = null; }
+  if (!parsed || typeof parsed !== 'object') throw new Error('Android AI veza nije uspjela: neispravan odgovor.');
+  if (parsed.error !== undefined && typeof parsed.status !== 'number') throw new Error('Android AI veza nije uspjela: ' + String(parsed.error));
+  const status = Number(parsed.status);
+  const body = typeof parsed.body === 'string' ? parsed.body : '';
+  const ct = typeof parsed.contentType === 'string' && parsed.contentType ? parsed.contentType : 'application/json';
+  return new Response(status === 204 ? null : body, { status: status >= 200 && status <= 599 ? status : 502, headers: { 'Content-Type': ct } });
+}
+
 async function callAiOnce(provider: AiProviderId, apiKey: string, model: string, messages: AiMessage[], docContext: string | undefined, extra: AiExtra, localUrl?: string): Promise<string> {
   if (provider !== 'local' && !apiKey.trim()) throw new Error(t71('aiNeedKey'));
   const req = buildAiRequest(provider, apiKey.trim(), model, messages, docContext, localUrl, extra);
+  const nativeFetch = provider !== 'local' ? getAndroidAiFetch() : null;
   const proxyUrl = provider !== 'local' ? getAndroidAiProxyUrl() : null;
   let res: Response;
-  if (proxyUrl && ANDROID_PROXY_PROVIDERS.has(provider)) {
+  if (nativeFetch && ANDROID_PROXY_PROVIDERS.has(provider)) {
+    res = callViaNativeAndroid(nativeFetch, req);
+  } else if (proxyUrl && ANDROID_PROXY_PROVIDERS.has(provider)) {
     const proxied = toAndroidProxyRequest(req, proxyUrl);
-    res = await fetch(proxied.url, proxied.init);
+    res = await fetchWithTimeout(proxied.url, proxied.init);
   } else {
     try {
-      res = await fetch(req.url, req.init);
+      res = await fetchWithTimeout(req.url, req.init);
     } catch (e) {
+      if (e instanceof AiTimeoutError) throw e;
       if (provider === 'local') throw new Error(t71('localNoAnswer'));
-      if (proxyUrl && isFetchNetworkError(e)) {
+      if (nativeFetch && isFetchNetworkError(e)) {
+        res = callViaNativeAndroid(nativeFetch, req);
+      } else if (proxyUrl && isFetchNetworkError(e)) {
         const proxied = toAndroidProxyRequest(req, proxyUrl);
-        res = await fetch(proxied.url, proxied.init);
-      } else if (!proxyUrl && ANDROID_PROXY_PROVIDERS.has(provider) && isFetchNetworkError(e)) {
+        res = await fetchWithTimeout(proxied.url, proxied.init);
+      } else if (!proxyUrl && !nativeFetch && ANDROID_PROXY_PROVIDERS.has(provider) && isFetchNetworkError(e)) {
         const label = AI_PROVIDERS[provider].name.replace(/\s*\([^)]*\)\s*$/, '');
         throw new AiCorsError(`${label} blokira direktne zahtjeve iz web browsera (CORS). Koristi ga u DocsStudio Android aplikaciji.`);
       } else {
