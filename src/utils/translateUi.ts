@@ -3,9 +3,9 @@ import { h, modal, toast } from '../ui';
 import { t71 } from '../i18n71';
 import { getLang, isLang, type Lang } from '../i18n';
 import { AI_LANGUAGES, confirmAiExternalSendWithRedaction } from '../ai/panel';
-import { AI_PROVIDERS, aiReady, callAi, configuredProviders, loadAiSettings, modelFor, type AiProviderId } from '../ai/ai';
-import { maskForRoundTrip } from './piiCheck';
-import { translatePdfLayout, translatedName, translatePrompt, parseNumbered, parsePageRange, parseCustomRange, formatPages, readBlocks, type BgSampler, type Translator } from '../core/pdfTranslate';
+import { AI_PROVIDERS, aiReady, configuredProviders, loadAiSettings, modelFor, type AiProviderId } from '../ai/ai';
+import { aiTranslator } from './aiTranslator';
+import { translatePdfLayout, translatedName, parsePageRange, parseCustomRange, formatPages, readBlocks, type BgSampler, type Translator } from '../core/pdfTranslate';
 import { recordTranslated, translateProgress } from '../core/translateProgress';
 import { glossaryTranslate } from '../core/glossaryDe';
 import { openPdf, renderPdfPage } from '../core/pdftext';
@@ -157,18 +157,7 @@ export function openPdfTranslateModal(o: PdfTranslateModalOptions) {
           mask = c.redacted;
         }
         const target = langs.find(l => l.code === lang.value)!.value;
-        let active = chosen; let activeModel = modelFor(s, chosen);
-        translate = async a => {
-          const r = mask ? maskForRoundTrip(a.map((x, i) => '[[' + (i + 1) + ']] ' + x).join('\n')) : null;
-          const texts = r ? parseNumbered(r.masked, a.length) : a;
-          const reply = await callAi(active, s.apiKeys[active] ?? '', activeModel, [{ role: 'user', content: translatePrompt(texts, target) }], undefined, {
-            onFailover: (from, to) => {
-              active = to; activeModel = modelFor(s, to);
-              toast(AI_PROVIDERS[from].badge + ' → ' + AI_PROVIDERS[to].badge, 3000);
-            },
-          });
-          return parseNumbered(r ? r.restore(reply) : reply, a.length);
-        };
+        translate = aiTranslator({ provider: chosen, settings: s, target, mask });
       }
       const r = await translatePdfLayout(bytes, {
         translate,

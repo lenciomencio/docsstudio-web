@@ -46,7 +46,7 @@ const app = document.getElementById('app')!;
 applyTheme();
 import { IMG_EXT, buildLaunchFile, detectMagicFromBytes, mimeForImageExt } from './core/filedetect';
 
-export const APP_VERSION = '4.2.9';
+export const APP_VERSION = '4.2.10';
 
 function langSwitch() {
   const sel = h('select', { class: 'lang-select', 'data-testid': 'lang-select', 'aria-label': t('language') },

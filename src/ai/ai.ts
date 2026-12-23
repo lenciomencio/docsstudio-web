@@ -325,7 +325,10 @@ export function parseAiResponse(provider: AiProviderId, json: any): string {
   }
   const content = json?.choices?.[0]?.message?.content;
   if (typeof content === 'string' && content.trim()) return content.trim();
-  throw errorInBody(json) ?? new AiEmptyError('Prazan odgovor od AI API-ja');
+  const reasoning = json?.choices?.[0]?.message?.reasoning_content;
+  throw errorInBody(json) ?? new AiEmptyError(typeof reasoning === 'string' && reasoning.trim()
+    ? 'Model je vratio samo razmišljanje, bez odgovora.'
+    : 'Prazan odgovor od AI API-ja');
 }
 
 /** Cloud failover order: free-friendly tiers first. Never contains 'local'. */
@@ -441,7 +444,9 @@ async function callAiOnce(provider: AiProviderId, apiKey: string, model: string,
       }
     }
   }
-  const json = await res.json().catch(() => null);
+  let broken = false;
+  const json = await res.json().catch(() => { broken = true; return null; });
+  if (broken && res.ok) throw new AiEmptyError('Veza je prekinuta prije nego što je stigao cijeli odgovor. Provjeri internet i pokušaj ponovo.');
   if (!res.ok) {
     const errMsg = json?.error?.message || json?.message || (typeof json?.error === 'string' ? json.error : 'HTTP ' + res.status);
     throw new AiHttpError(errMsg, res.status);
