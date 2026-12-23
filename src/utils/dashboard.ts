@@ -1,6 +1,6 @@
 // Personal dashboard: gathers what needs attention from all modules. Reads only.
 import type { InboxRecord } from './smartInbox';
-import { isSnoozed } from './smartInbox';
+import { isSnoozed, SETTLED } from './smartInbox';
 import type { BillEntry } from './billsTracker';
 import { detectSubscriptions } from './billsTracker';
 import type { ShiftEntry } from './arbeitszeit';
@@ -39,7 +39,7 @@ export function buildDashboard(d: { inbox?: Record<string, InboxRecord>; cases?:
   const caseDl = new Set<string>();
   for (const c of openCases) for (const x of c.deadlines) if (!x.done) { put(x.id, c.title + ': ' + x.label, x.iso, { caseId: c.id, docId: x.docId }); if (x.docId) caseDl.add(x.docId); }
   for (const r of Object.values(d.inbox ?? {})) {
-    if (!r.deadlineISO || r.status === 'zavrseno' || r.status === 'arhivirano' || r.status === 'placeno' || isSnoozed(r, today) || caseDl.has(r.docId)) continue;
+    if (!r.deadlineISO || SETTLED.includes(r.status) || isSnoozed(r, today) || caseDl.has(r.docId)) continue;
     put('i' + r.docId, r.title, applyBgb193Rollover(r.deadlineISO, land).effectiveISO, { docId: r.docId });
   }
   for (const t of d.termine ?? []) if (t.dateISO >= today) put('t' + t.id, '🗓️ ' + (t.title || t.place) + (t.time ? ' ' + t.time : ''), t.dateISO);

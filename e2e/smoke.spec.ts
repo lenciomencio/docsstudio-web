@@ -72,7 +72,7 @@ test('word editor: format, export docx + pdf', async ({ page }) => {
   expect((await PDFDocument.load(pdf)).getPageCount()).toBe(1);
   // reopen from recent list keeps content
   await page.getByTestId('back').click();
-  await page.getByText('Novi dokument').last().click();
+  await page.locator('.recent-open').filter({ hasText: 'Novi dokument' }).first().click();
   await expect(page.getByTestId('doc-editor')).toContainText('Druga stavka');
 });
 

@@ -158,7 +158,7 @@ export function mount(root: HTMLElement, state: State, api: EditorApi) {
     } }, tr6('deadlines')),
     h('button', { class: 'vb-btn vb-text', title: 'Behörden-Assistent 2.0 (njemačke institucije)', 'data-testid': 'pdf-behoerden-btn', onclick: async () => {
       const txt = await pageText(currentPage());
-      upsertInboxFromDoc(api.meta.id, api.meta.name, txt);
+      if (!api.meta.id.startsWith('stream-')) upsertInboxFromDoc(api.meta.id, api.meta.name, txt);
       await openBehoerdenModal({ docId: api.meta.id, docName: api.meta.name, text: txt });
     } }, tr6('behBtn')),
     !api.meta.id.startsWith('stream-') ? h('button', { class: 'vb-btn vb-text', title: t71('wfTitle'), 'data-testid': 'pdf-workflow-btn', onclick: async () => {
@@ -1408,18 +1408,15 @@ export function mount(root: HTMLElement, state: State, api: EditorApi) {
   const ctxRef = () => ctxCache!;
 
   // ---------- read aloud (device voices) ----------
-  function readText(text: string) {
+  /** `get` is asked again when Play is pressed, so reading starts at the page that is open then. */
+  function readText(text: string, get: () => Promise<string> = async () => text) {
     if (!text.trim()) { offerOcr(); return; }
-    openReadAloudBar(root, async () => {
-      const sel2 = window.getSelection()?.toString().trim();
-      return sel2 || (await pageText(currentPage()));
-    }, getLang());
+    openReadAloudBar(root, async () => window.getSelection()?.toString().trim() || (await get()), getLang());
   }
   async function toggleReadAloud() {
     if (isSpeaking()) { stopSpeaking(); return; }
-    const parts: string[] = [];
-    for (let i = currentPage(); i < state.pages.length; i++) parts.push(await pageText(i));
-    readText(parts.join('\n\n'));
+    const rest = async () => { const parts: string[] = []; for (let i = currentPage(); i < state.pages.length; i++) parts.push(await pageText(i)); return parts.join('\n\n'); };
+    readText(await rest(), rest);
   }
   onSpeakingChange(on => { readBtn.textContent = on ? '⏹' : '🔊'; readBtn.title = on ? tr('stopReading') : tr('readAloud'); readBtn.classList.toggle('on', on); readerRead?.(on); });
   let readerRead: ((on: boolean) => void) | null = null;
@@ -1447,9 +1444,9 @@ export function mount(root: HTMLElement, state: State, api: EditorApi) {
     const body = h('div', { class: 'reader-body', dir: 'auto', 'data-testid': 'reader-body' });
     body.style.fontSize = fs + 'px';
     const setFs = (d: number) => { fs = Math.max(13, Math.min(34, fs + d)); body.style.fontSize = fs + 'px'; kvSet('readerSize', fs).catch(() => undefined); };
-    const rBtn = h('button', { class: 'vb-btn', 'data-testid': 'reader-read', title: tr('readAloud'), onclick: () => { if (isSpeaking()) stopSpeaking(); else readText(body.innerText); } }, isSpeaking() ? '⏹' : '🔊');
+    const rBtn = h('button', { class: 'vb-btn', 'data-testid': 'reader-read', title: tr('readAloud'), onclick: () => { if (isSpeaking()) stopSpeaking(); else { readText(body.innerText); root.querySelector('.tts-bar')?.classList.add('over'); } } }, isSpeaking() ? '⏹' : '🔊');
     readerRead = on => { rBtn.textContent = on ? '⏹' : '🔊'; };
-    const close = () => { readerRead = null; wrap.remove(); unregisterReader(wrap); };
+    const close = () => { readerRead = null; const bar = root.querySelector('.tts-bar.over'); if (bar) { stopSpeaking(); bar.remove(); } wrap.remove(); unregisterReader(wrap); };
     const wrap = h('div', { class: 'reader' + (root.classList.contains('pdf-dark') ? ' dark' : ''), 'data-testid': 'reader', role: 'dialog' },
       h('div', { class: 'reader-head' },
         h('button', { class: 'vb-btn', 'aria-label': tr('close'), 'data-testid': 'reader-close', onclick: close }, '✕'),
@@ -1645,6 +1642,7 @@ export function mount(root: HTMLElement, state: State, api: EditorApi) {
             if (pt) { pagesMap[i + 1] = pt; parts.push(pt); }
           }
           await indexDocument({ id: api.meta.id, title: api.meta.name, type: 'pdf', text: parts.join('\n'), pages: pagesMap });
+          if (parts.length) upsertInboxFromDoc(api.meta.id, api.meta.name, parts.join('\n'));
         })().catch(() => undefined);
       }
     } catch (e) {

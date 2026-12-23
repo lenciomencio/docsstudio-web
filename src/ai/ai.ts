@@ -34,17 +34,9 @@ export const AI_PROVIDERS: Record<AiProviderId, AiProviderInfo> = {
     id: 'groq',
     name: 'Groq (besplatni tier)',
     badge: 'Groq',
-    defaultModel: 'llama-3.3-70b-versatile',
+    defaultModel: 'openai/gpt-oss-20b',
     keyPlaceholder: 'gsk_...',
     helpUrl: 'https://console.groq.com/keys',
-  },
-  xai: {
-    id: 'xai',
-    name: 'Grok / xAI',
-    badge: 'Grok',
-    defaultModel: 'grok-3-mini',
-    keyPlaceholder: 'xai-...',
-    helpUrl: 'https://console.x.ai/',
   },
   openrouter: {
     id: 'openrouter',
@@ -54,6 +46,10 @@ export const AI_PROVIDERS: Record<AiProviderId, AiProviderInfo> = {
     keyPlaceholder: 'sk-or-v1-...',
     helpUrl: 'https://openrouter.ai/keys',
   },
+  mistral: { id: 'mistral', name: 'Mistral (besplatni tier)', badge: 'Mistral', defaultModel: 'mistral-small-latest', keyPlaceholder: '...', helpUrl: 'https://console.mistral.ai/api-keys/' },
+  cerebras: { id: 'cerebras', name: 'Cerebras (besplatni tier)', badge: 'Cerebras', defaultModel: 'llama-3.3-70b', keyPlaceholder: 'csk-...', helpUrl: 'https://cloud.cerebras.ai/' },
+  github: { id: 'github', name: 'GitHub Models (besplatni tier)', badge: 'GitHub', defaultModel: 'openai/gpt-4.1-mini', keyPlaceholder: 'github_pat_...', helpUrl: 'https://github.com/settings/tokens' },
+  sambanova: { id: 'sambanova', name: 'SambaNova (besplatni tier)', badge: 'SambaNova', defaultModel: 'Meta-Llama-3.3-70B-Instruct', keyPlaceholder: '...', helpUrl: 'https://cloud.sambanova.ai/apis' },
   deepseek: {
     id: 'deepseek',
     name: 'DeepSeek API',
@@ -62,10 +58,14 @@ export const AI_PROVIDERS: Record<AiProviderId, AiProviderInfo> = {
     keyPlaceholder: 'sk-...',
     helpUrl: 'https://platform.deepseek.com/api_keys',
   },
-  mistral: { id: 'mistral', name: 'Mistral (besplatni tier)', badge: 'Mistral', defaultModel: 'mistral-small-latest', keyPlaceholder: '...', helpUrl: 'https://console.mistral.ai/api-keys/' },
-  cerebras: { id: 'cerebras', name: 'Cerebras (besplatni tier)', badge: 'Cerebras', defaultModel: 'llama-3.3-70b', keyPlaceholder: 'csk-...', helpUrl: 'https://cloud.cerebras.ai/' },
-  github: { id: 'github', name: 'GitHub Models (besplatni tier)', badge: 'GitHub', defaultModel: 'openai/gpt-4.1-mini', keyPlaceholder: 'github_pat_...', helpUrl: 'https://github.com/settings/tokens' },
-  sambanova: { id: 'sambanova', name: 'SambaNova (besplatni tier)', badge: 'SambaNova', defaultModel: 'Meta-Llama-3.3-70B-Instruct', keyPlaceholder: '...', helpUrl: 'https://cloud.sambanova.ai/apis' },
+  xai: {
+    id: 'xai',
+    name: 'Grok / xAI',
+    badge: 'Grok',
+    defaultModel: 'grok-3-mini',
+    keyPlaceholder: 'xai-...',
+    helpUrl: 'https://console.x.ai/',
+  },
   // Runs on the user's own computer; needs a started server there. This is NOT the built-in offline assistant.
   local: {
     id: 'local',
@@ -77,9 +77,18 @@ export const AI_PROVIDERS: Record<AiProviderId, AiProviderInfo> = {
   },
 };
 
+/** Order of the provider lists: Gemini, the other free tiers, paid-only APIs, the local server last. */
+export const AI_PROVIDER_ORDER: readonly AiProviderId[] = ['gemini', 'groq', 'openrouter', 'mistral', 'cerebras', 'github', 'sambanova', 'deepseek', 'xai', 'local'];
+
+/** Models a service has switched off. A saved copy of one of these falls back to the current default. */
+const RETIRED_MODELS: Partial<Record<AiProviderId, readonly string[]>> = { groq: ['llama-3.3-70b-versatile'] };
+
 export interface AiSettings {
   provider: AiProviderId;
+  /** Model of the selected provider. */
   model: string;
+  /** Own model per provider. A provider without an entry uses its default model. */
+  models?: Partial<Record<AiProviderId, string>>;
   apiKeys: Partial<Record<AiProviderId, string>>;
   /** Address of the local AI server (OpenAI-compatible) */
   localUrl?: string;
@@ -107,15 +116,44 @@ export const aiReady = (s: AiSettings) => s.provider === 'local' || !!s.apiKeys[
 
 export const AI_STORAGE_KEY = 'ds_ai_settings_v1';
 
+/** The model a provider would use now: its own saved model, otherwise its default. */
+export function modelFor(s: Pick<AiSettings, 'models'>, provider: AiProviderId): string {
+  return s.models?.[provider]?.trim() || AI_PROVIDERS[provider].defaultModel;
+}
+/** Selects a provider and brings back its own saved model. Other providers stay untouched. */
+export function selectProvider(s: AiSettings, provider: AiProviderId): AiSettings {
+  s.provider = provider;
+  s.model = modelFor(s, provider);
+  return s;
+}
+/** Saves a model for one provider only. An empty value or the default removes the custom entry. */
+export function setProviderModel(s: AiSettings, provider: AiProviderId, model: string): AiSettings {
+  const m = model.trim();
+  s.models = { ...s.models };
+  if (m && m !== AI_PROVIDERS[provider].defaultModel) s.models[provider] = m; else delete s.models[provider];
+  if (s.provider === provider) s.model = modelFor(s, provider);
+  return s;
+}
+/** Providers that can be used right away: a saved key, or a local server the user has set up. */
+export const configuredProviders = (s: AiSettings): AiProviderId[] =>
+  AI_PROVIDER_ORDER.filter(p => (p === 'local' ? s.provider === 'local' || !!s.localUrl : !!s.apiKeys[p]?.trim()));
+
 export function loadAiSettings(storage: Pick<Storage, 'getItem'> | undefined = typeof localStorage !== 'undefined' ? localStorage : undefined): AiSettings {
-  const fallback: AiSettings = { provider: 'gemini', model: AI_PROVIDERS.gemini.defaultModel, apiKeys: {} };
+  const fallback: AiSettings = { provider: 'gemini', model: AI_PROVIDERS.gemini.defaultModel, models: {}, apiKeys: {} };
   if (!storage) return fallback;
   try {
     const raw = storage.getItem(AI_STORAGE_KEY);
     if (!raw) return fallback;
     const parsed = JSON.parse(raw);
     const provider: AiProviderId = parsed?.provider in AI_PROVIDERS ? parsed.provider : 'gemini';
-    const model = typeof parsed?.model === 'string' && parsed.model.trim() ? parsed.model.trim() : AI_PROVIDERS[provider].defaultModel;
+    const models: Partial<Record<AiProviderId, string>> = {};
+    // settings from before 7.2.5 hold one model only; it belongs to the provider selected then
+    const saved = parsed?.models && typeof parsed.models === 'object' ? parsed.models : { [provider]: parsed?.model };
+    for (const id of Object.keys(AI_PROVIDERS) as AiProviderId[]) {
+      const m = typeof saved[id] === 'string' ? saved[id].trim() : '';
+      if (m && m !== AI_PROVIDERS[id].defaultModel && !RETIRED_MODELS[id]?.includes(m)) models[id] = m;
+    }
+    const model = modelFor({ models }, provider);
     const apiKeys: Partial<Record<AiProviderId, string>> = {};
     if (parsed?.apiKeys && typeof parsed.apiKeys === 'object') {
       for (const id of Object.keys(AI_PROVIDERS) as AiProviderId[]) {
@@ -124,7 +162,7 @@ export function loadAiSettings(storage: Pick<Storage, 'getItem'> | undefined = t
         }
       }
     }
-    return { provider, model, apiKeys, ...(typeof parsed?.localUrl === 'string' ? { localUrl: parsed.localUrl } : {}) };
+    return { provider, model, models, apiKeys, ...(typeof parsed?.localUrl === 'string' ? { localUrl: parsed.localUrl } : {}) };
   } catch {
     return fallback;
   }
@@ -132,7 +170,8 @@ export function loadAiSettings(storage: Pick<Storage, 'getItem'> | undefined = t
 
 export function saveAiSettings(settings: AiSettings, storage: Pick<Storage, 'setItem'> | undefined = typeof localStorage !== 'undefined' ? localStorage : undefined): void {
   if (!storage) return;
-  storage.setItem(AI_STORAGE_KEY, JSON.stringify(settings));
+  const models = settings.models ?? { [settings.provider]: settings.model };
+  storage.setItem(AI_STORAGE_KEY, JSON.stringify({ ...settings, models, model: modelFor({ models }, settings.provider) }));
 }
 
 export function clearAiKey(provider: AiProviderId, storage: Pick<Storage, 'getItem' | 'setItem'> | undefined = typeof localStorage !== 'undefined' ? localStorage : undefined): AiSettings {
@@ -261,6 +300,21 @@ export function buildAiRequest(
   };
 }
 
+/** The service answered, but without any text. */
+export class AiEmptyError extends Error {
+  constructor(message: string) { super(message); this.name = 'AiEmptyError'; }
+}
+export class AiHttpError extends Error {
+  constructor(message: string, public status: number) { super(message); this.name = 'AiHttpError'; }
+}
+
+/** Some services (OpenRouter) report a failure inside an HTTP 200 answer. */
+function errorInBody(json: any): AiHttpError | null {
+  if (!json?.error) return null;
+  const code = Number(json.error.code);
+  return new AiHttpError(json.error.message || String(json.error), code >= 400 && code < 600 ? code : 502);
+}
+
 export function parseAiResponse(provider: AiProviderId, json: any): string {
   if (provider === 'gemini') {
     const parts = json?.candidates?.[0]?.content?.parts;
@@ -268,15 +322,11 @@ export function parseAiResponse(provider: AiProviderId, json: any): string {
       const txt = parts.map((p: any) => (typeof p?.text === 'string' ? p.text : '')).join('').trim();
       if (txt) return txt;
     }
-    throw new Error(json?.error?.message || 'Prazan odgovor od Gemini API-ja');
+    throw errorInBody(json) ?? new AiEmptyError('Prazan odgovor od Gemini API-ja');
   }
   const content = json?.choices?.[0]?.message?.content;
   if (typeof content === 'string' && content.trim()) return content.trim();
-  throw new Error(json?.error?.message || 'Prazan odgovor od AI API-ja');
-}
-
-export class AiHttpError extends Error {
-  constructor(message: string, public status: number) { super(message); this.name = 'AiHttpError'; }
+  throw errorInBody(json) ?? new AiEmptyError('Prazan odgovor od AI API-ja');
 }
 
 /** Cloud failover order: free-friendly tiers first. Never contains 'local'. */
@@ -284,14 +334,19 @@ export const AI_FAILOVER_ORDER: AiProviderId[] = ['gemini', 'groq', 'mistral', '
 
 const QUOTA_RE = /quota|rate.?limit|too many requests|credit|balance|exhaust|insufficient|billing|limit reached/i;
 
-/** Whether an error should make DocsStudio try the next saved cloud key. 400 / aborts never fail over. */
+/** Groq and others answer 400 for a model that was switched off or never existed. */
+const MODEL_GONE_RE = /decommission|deprecat|model[^.]{0,60}(?:not found|not exist|no longer|retired|unavailable|not supported)|no endpoints found|unknown model|invalid model/i;
+
+/** Whether an error should make DocsStudio try the next saved cloud key. Other 400s and aborts never fail over. */
 export function isFailoverError(e: unknown): boolean {
   const err = e as { name?: string; status?: number; message?: string } | null;
   if (!err) return false;
   if (err.name === 'AbortError') return false;
+  if (err.name === 'AiEmptyError') return true;
   const msg = String(err.message ?? '');
   if (typeof err.status === 'number') {
-    if ([429, 402, 500, 502, 503, 504].includes(err.status)) return true;
+    if ([402, 404, 410, 429, 500, 502, 503, 504].includes(err.status)) return true;
+    if (err.status === 400) return MODEL_GONE_RE.test(msg);
     if (err.status === 403) return QUOTA_RE.test(msg);
     return false;
   }
@@ -307,7 +362,7 @@ async function callAiOnce(provider: AiProviderId, apiKey: string, model: string,
   catch (e) { throw provider === 'local' ? new Error(t71('localNoAnswer')) : e; }
   const json = await res.json().catch(() => null);
   if (!res.ok) {
-    const errMsg = json?.error?.message || json?.message || ('HTTP ' + res.status);
+    const errMsg = json?.error?.message || json?.message || (typeof json?.error === 'string' ? json.error : 'HTTP ' + res.status);
     throw new AiHttpError(errMsg, res.status);
   }
   return parseAiResponse(provider, json);
@@ -336,7 +391,7 @@ export async function callAi(
   let from: AiProviderId = provider;
   const candidates = AI_FAILOVER_ORDER.filter(p => p !== provider && !!settings.apiKeys[p]?.trim());
   for (const p of candidates) {
-    const m = AI_PROVIDERS[p].defaultModel;
+    const m = modelFor(settings, p);
     const ex: AiExtra = { ...base };
     if (ex.imageJpg && !modelSeesImages(p, m)) delete ex.imageJpg;
     try { onFailover?.(from, p, (lastErr as Error)?.message ?? ''); } catch { /* UI callback must not break */ }

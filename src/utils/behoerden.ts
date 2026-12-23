@@ -10,6 +10,7 @@ import { t7 } from '../i18n7';
 import { loadFormsProfile, type FormsProfile } from '../core/forms';
 import { confirmShareWithPiiCheck } from './piiCheck';
 import { download } from '../share';
+import { letterPanel } from './letterUi';
 
 export interface BehoerdeInfo {
   id: string;
@@ -645,6 +646,7 @@ export async function openBehoerdenModal(opts: {
       ];
 
   const wrap = h('div', { class: 'v6-modal', 'data-testid': 'behoerden-modal' });
+  if (opts.text.trim()) wrap.append(h('div', { class: 'v6-card' }, letterPanel({ id: opts.docId, name: opts.docName, text: opts.text })));
 
   // 1. Institution & Kind header
   const inst = analysis.institution;

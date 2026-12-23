@@ -35,7 +35,9 @@ export function groupBlocks(items: { str: string; transform: number[]; width: nu
   for (const it of src) {
     const last = segs[segs.length - 1];
     const gap = last ? it.u - (last.u + last.w) : 0;
-    if (last && last.angle === it.angle && Math.abs(last.v - it.v) <= Math.max(1.5, it.size * 0.3) && Math.abs(last.size - it.size) < it.size * 0.35 && gap > -it.size && gap < it.size * 1.1) {
+    // wide word gaps of justified text: only when the sentence clearly runs on, so table columns stay apart
+    const runsOn = !!last && last.bold === it.bold && Math.abs(last.size - it.size) < 0.3 && /[\p{L},]\s*$/u.test(last.text) && /^\s*\p{Ll}/u.test(it.str);
+    if (last && last.angle === it.angle && Math.abs(last.v - it.v) <= Math.max(1.5, it.size * 0.3) && Math.abs(last.size - it.size) < it.size * 0.35 && gap > -it.size && gap < it.size * (runsOn ? 1.8 : 1.1)) {
       last.text += (gap > it.size * 0.15 && !/\s$/.test(last.text) && !/^\s/.test(it.str) ? ' ' : '') + it.str;
       last.w = it.u + it.w - last.u;
     } else segs.push({ text: it.str, u: it.u, v: it.v, w: it.w, size: it.size, angle: it.angle, bold: it.bold });
@@ -61,7 +63,8 @@ export function parsePageRange(spec: string, total: number, currentPage = 1): nu
   if (total <= 0) return [];
   const cur = Math.min(total, Math.max(1, Math.round(currentPage || 1)));
   const raw = (spec ?? '').trim().toLowerCase();
-  if (!raw || raw === 'all' || raw === 'sve' || raw === 'alle') return Array.from({ length: total }, (_, i) => i + 1);
+  if (!raw) return []; // an empty range is never "everything"
+  if (raw === 'all' || raw === 'sve' || raw === 'alle') return Array.from({ length: total }, (_, i) => i + 1);
   if (raw === 'current' || raw === 'trenutna' || raw === 'ova' || raw === 'aktuelle') return [cur];
   const norm = raw
     .replace(/\b(?:do|to|bis)\b/g, '-')
@@ -82,12 +85,43 @@ export function parsePageRange(spec: string, total: number, currentPage = 1): nu
   return [...new Set(out)].sort((a, b) => a - b);
 }
 
+/**
+ * The typed "page range" field. Every part has to be understood and has to exist in the document;
+ * an empty or unclear entry gives null, so the caller stops instead of translating something else.
+ */
+export function parseCustomRange(spec: string, total: number): number[] | null {
+  const norm = (spec ?? '').trim().toLowerCase().replace(/\b(?:do|to|bis)\b/g, '-').replace(/[–—]/g, '-').replace(/\s*-\s*/g, '-');
+  const toks = norm.split(/[,;\s]+/).filter(Boolean);
+  if (!toks.length || total <= 0) return null;
+  const out = new Set<number>();
+  for (const tok of toks) {
+    const m = /^(\d+)(?:-(\d+))?$/.exec(tok);
+    if (!m) return null;
+    const a = Number(m[1]), b = m[2] ? Number(m[2]) : a;
+    if (a < 1 || b < a || a > total) return null;
+    for (let i = a; i <= Math.min(b, total); i++) out.add(i);
+  }
+  return [...out].sort((a, b) => a - b);
+}
+
+/** [1, 2, 3, 7] -> "1–3, 7" */
+export function formatPages(pages: number[], dash = '–'): string {
+  const out: string[] = [];
+  for (let i = 0; i < pages.length;) {
+    let k = i;
+    while (k + 1 < pages.length && pages[k + 1] === pages[k] + 1) k++;
+    out.push(k > i ? pages[i] + dash + pages[k] : String(pages[i]));
+    i = k + 1;
+  }
+  return out.join(', ');
+}
+
 export async function readBlocks(bytes: Uint8Array, pageNums?: number[]): Promise<{ blocks: TBlock[]; pages: number; pagesWithoutText: number[] }> {
   const doc = await openPdf(bytes);
   const blocks: TBlock[] = [];
   const none: number[] = [];
   const pages = doc.numPages;
-  const targets = pageNums && pageNums.length
+  const targets = pageNums
     ? [...new Set(pageNums.map(n => Math.round(n)).filter(n => n >= 1 && n <= pages))].sort((a, b) => a - b)
     : Array.from({ length: pages }, (_, i) => i + 1);
   try {
@@ -138,14 +172,16 @@ export function fitText(text: string, width: number, height: number, size: numbe
 }
 
 export async function translatePdfLayout(input: Uint8Array, o: { translate: Translator; fonts: PdfFonts; mode?: 'overlay' | 'bilingual'; sampleBg?: BgSampler; onProgress?: (done: number, total: number) => void; annexTitle?: string; pages?: number[] }): Promise<TranslateResult> {
+  if (o.pages && !o.pages.length) throw new Error('NO_PAGES');
   const original = input.slice(); // private copy: nothing below can reach the caller's bytes
   const { blocks, pages, pagesWithoutText } = await readBlocks(original, o.pages);
   const todo = blocks.filter(b => translatable(b.text));
   const uniq = [...new Set(todo.map(b => b.text))];
   const map = new Map<string, string>();
+  o.onProgress?.(0, uniq.length);
   for (let i = 0; i < uniq.length;) {
     let n = 0, len = 0;
-    while (i + n < uniq.length && n < 40 && (n === 0 || len + uniq[i + n].length < 3500)) { len += uniq[i + n].length; n++; }
+    while (i + n < uniq.length && n < 60 && (n === 0 || len + uniq[i + n].length < 5000)) { len += uniq[i + n].length; n++; }
     const part = uniq.slice(i, i + n);
     const res = await o.translate(part);
     part.forEach((t, k) => { const r = (res[k] ?? '').replace(/\s+/g, ' ').trim(); if (r) map.set(t, r); });
@@ -245,7 +281,8 @@ async function bilingual(orig: Uint8Array, trans: Uint8Array, overflow: Overflow
   return out.save();
 }
 
-export const translatedName = (name: string) => name.replace(/\.pdf$/i, '') + '_translated';
+/** Continuing in an already translated copy keeps its name instead of stacking suffixes. */
+export const translatedName = (name: string) => name.replace(/\.pdf$/i, '').replace(/(?:_translated)+$/i, '') + '_translated';
 
 /** Reads numbered lines "[[3]] text" from an AI reply. Missing numbers come back empty, so the original text stays. */
 export function parseNumbered(reply: string, n: number): string[] {

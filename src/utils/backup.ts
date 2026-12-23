@@ -25,9 +25,9 @@ export interface BackupPayload {
 export const LAST_BACKUP_KEY = 'ds_last_backup_v1';
 export const LAST_BACKUP_TEST_KEY = 'ds_last_backup_test_v1';
 /** Lists with ids: a restore adds what is missing and never overwrites an entry that exists on this device. */
-export const LIST_KEYS = ['ds_cases_v1', 'ds_contracts_v1', 'ds_expirations_v1', 'ds_termine_v1', 'ds_bills_v1', 'ds_arbeitszeit_v1', 'ds_arbeitszeit_presets_v1', 'ds_doc_wallet_v1'] as const;
+export const LIST_KEYS = ['ds_cases_v1', 'ds_contracts_v1', 'ds_expirations_v1', 'ds_termine_v1', 'ds_bills_v1', 'ds_arbeitszeit_v1', 'ds_arbeitszeit_presets_v1', 'ds_doc_wallet_v1', 'ds_calendar_v1'] as const;
 const MAP_KEYS = ['ds_inbox_meta_v1'] as const;
-const PREF_KEYS = ['ds_emergency_folder_v1', 'ds_name_pattern_v1', 'ds_expiry_thresholds_v1', 'ds_dashboard_v1', 'ds_bundesland_v1', 'ds_schema_version'] as const;
+const PREF_KEYS = ['ds_emergency_folder_v1', 'ds_name_pattern_v1', 'ds_expiry_thresholds_v1', 'ds_dashboard_v1', 'ds_bundesland_v1', 'ds_theme_v1', 'ds_translate_progress_v1', 'ds_schema_version'] as const;
 /** Restored only as one set, and only on a device that has no vault yet: they belong to one PIN. */
 export const VAULT_KEYS = [VAULT_STORAGE_KEY, VAULT_NOTES_KEY, FORMS_ENC_STORAGE_KEY, 'ds_doc_wallet_enc_v2'] as const;
 // AI keys (ds_ai_settings_v1) are never part of a backup.

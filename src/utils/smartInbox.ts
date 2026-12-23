@@ -2,6 +2,7 @@
 import { h, modal, toast, ask } from '../ui';
 import { listRecent, getData } from '../store';
 import { extractDeadlines, exportIcsEvent } from './deadlines';
+import { findLetterDeadline, requestedDocs } from './letterAssist';
 import {
   BUNDESLAENDER,
   type BundeslandCode,
@@ -16,17 +17,28 @@ import { t7 } from '../i18n7';
 
 export const INBOX_STORAGE_KEY = 'ds_inbox_meta_v1';
 
-export type DocStatus = 'novo' | 'akcija' | 'ceka_odgovor' | 'placeno' | 'zavrseno' | 'arhivirano';
+export type DocStatus = 'novo' | 'akcija' | 'ceka_odgovor' | 'odgovor_poslat' | 'placeno' | 'u_redu' | 'zavrseno' | 'arhivirano';
 export type DeadlineRecurrence = 'none' | 'monthly' | 'quarterly' | 'yearly';
 
 export const DOC_STATUSES: readonly { value: DocStatus; label: string; color: string }[] = [
   { value: 'novo', label: 'Novo', color: '#3b82f6' },
   { value: 'akcija', label: 'Potrebna akcija', color: '#ef4444' },
   { value: 'ceka_odgovor', label: 'Čeka odgovor', color: '#f59e0b' },
+  { value: 'odgovor_poslat', label: 'Odgovor poslat', color: '#0d9488' },
   { value: 'placeno', label: 'Plaćeno', color: '#10b981' },
+  { value: 'u_redu', label: 'U redu', color: '#16a34a' },
   { value: 'zavrseno', label: 'Završeno', color: '#22c55e' },
   { value: 'arhivirano', label: 'Arhivirano', color: '#64748b' },
 ];
+
+/** Nothing is left to do for these, so their deadlines no longer count. */
+export const SETTLED: readonly DocStatus[] = ['odgovor_poslat', 'placeno', 'u_redu', 'zavrseno', 'arhivirano'];
+
+/** Category badges of the Smart Inbox. */
+export const DOC_GROUPS = ['porezi', 'osiguranje', 'racuni', 'posao', 'ugovori', 'bankarstvo', 'behoerden', 'licno', 'ostalo'] as const;
+export type DocGroup = typeof DOC_GROUPS[number];
+
+export interface MissingItem { id: string; label: string; done: boolean; linkedDocId?: string }
 
 export type DocCategory =
   | 'Finanzamt'
@@ -54,6 +66,15 @@ export interface InboxRecord {
   caseName?: string;
   suggestedAction: string;
   updatedAt: number;
+  /** Badge chosen by hand; without it the badge follows the category */
+  group?: DocGroup;
+  /** Set by hand: automatic recognition must not overwrite them */
+  statusUser?: boolean;
+  deadlineUser?: boolean;
+  /** When the document was marked as done, paid or answered */
+  completedAt?: number;
+  /** Documents the letter asks for */
+  missing?: MissingItem[];
   /** v7.0: Recurring deadline cadence */
   recurrence?: DeadlineRecurrence;
   /** v7.0: Wiedervorlage / snooze until ISO date (YYYY-MM-DD) */
@@ -79,7 +100,9 @@ export function classifyDocument(title: string, text: string): Omit<InboxRecord,
   const full = (title + '\n' + text).trim();
   const low = full.toLowerCase();
   const deadlines = extractDeadlines(full);
-  const firstDl = deadlines[0];
+  // the date right after "bis", "Frist", "zahlbar"; a bare date in the text (the date of the letter) is no deadline
+  const exact = findLetterDeadline(full);
+  const firstDl = exact ? { dateISO: exact.iso, label: exact.label } : deadlines.find(d => d.priority === 'high');
   const amountEur = parseEurAmount(full);
 
   let category: DocCategory = 'Ostalo';
@@ -166,16 +189,21 @@ export function upsertInboxFromDoc(
   const map = loadInboxMap(storage);
   const existing = map[docId];
   const cls = classifyDocument(title, text);
+  const asked = ['Behördenbrief', 'Finanzamt', 'Krankenkasse', 'Mietvertrag / Ugovor', 'Ostalo'].includes(cls.category) ? requestedDocs(text) : [];
+  const missing = [...(existing?.missing ?? []), ...asked.filter(a => !existing?.missing?.some(m => m.id === a.id)).map(a => ({ id: a.id, label: a.label, done: false }))];
   const defaultStatus: DocStatus = cls.deadlineISO || cls.category === 'Mahnung' ? 'akcija' : 'novo';
+  const keepDeadline = !!existing && (existing.deadlineUser || !text.trim());
   const rec: InboxRecord = {
+    ...existing,
     docId,
     title: title || existing?.title || 'Dokument',
     category: cls.category !== 'Ostalo' ? cls.category : (existing?.category || 'Ostalo'),
     sender: cls.sender !== 'Ostalo' ? cls.sender : (existing?.sender || cls.sender),
     amountEur: cls.amountEur ?? existing?.amountEur,
-    deadlineISO: cls.deadlineISO ?? existing?.deadlineISO,
-    deadlineLabel: cls.deadlineLabel ?? existing?.deadlineLabel,
-    status: existing?.status || defaultStatus,
+    deadlineISO: keepDeadline ? existing.deadlineISO : cls.deadlineISO,
+    deadlineLabel: keepDeadline ? existing.deadlineLabel : cls.deadlineLabel,
+    status: existing && (existing.statusUser || existing.status !== 'novo') ? existing.status : defaultStatus,
+    missing: missing.length ? missing : undefined,
     calendarAdded: existing?.calendarAdded || false,
     replySentAt: existing?.replySentAt,
     caseName: existing?.caseName,
@@ -195,7 +223,10 @@ export function setDocStatus(
   const map = loadInboxMap(storage);
   const rec = map[docId];
   if (!rec) return null;
+  if (SETTLED.includes(status) && status !== 'arhivirano' && rec.status !== status) rec.completedAt = Date.now();
+  if (!SETTLED.includes(status)) delete rec.completedAt;
   rec.status = status;
+  rec.statusUser = true;
   if (status === 'ceka_odgovor' && !rec.replySentAt) rec.replySentAt = Date.now();
   rec.updatedAt = Date.now();
   saveInboxMap(map, storage);
@@ -222,6 +253,7 @@ export function markReplySent(
   if (!map[docId]) return;
   map[docId].replySentAt = sentAt;
   map[docId].status = 'ceka_odgovor';
+  map[docId].statusUser = true;
   map[docId].updatedAt = Date.now();
   saveInboxMap(map, storage);
 }
@@ -240,7 +272,7 @@ export function setDocCase(
 
 /** True when document has a detected deadline without an exported .ics reminder yet. */
 export function hasCalendarReminderWarning(rec: InboxRecord): boolean {
-  return Boolean(rec.deadlineISO && !rec.calendarAdded && rec.status !== 'zavrseno' && rec.status !== 'arhivirano');
+  return Boolean(rec.deadlineISO && !rec.calendarAdded && !SETTLED.includes(rec.status));
 }
 
 /** True when a sent reply has waited > 14 days without resolution. */
@@ -284,6 +316,7 @@ export function advanceRecurringDeadline(
   const nextRaw = addMonthsISO(rec.deadlineISO, months);
   const bgb = applyBgb193Rollover(nextRaw, land);
   rec.deadlineISO = bgb.effectiveISO;
+  rec.deadlineUser = true;
   rec.calendarAdded = false;
   rec.snoozedUntil = undefined;
   rec.updatedAt = Date.now();
@@ -332,7 +365,7 @@ export function getUpcomingDeadlines(
   const today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
   const list: UpcomingDeadlineItem[] = [];
   for (const rec of Object.values(map)) {
-    if (!rec.deadlineISO || rec.status === 'zavrseno' || rec.status === 'arhivirano') continue;
+    if (!rec.deadlineISO || SETTLED.includes(rec.status)) continue;
     const bgb = applyBgb193Rollover(rec.deadlineISO, land);
     const parts = bgb.effectiveISO.split('-').map(Number);
     if (parts.length !== 3) continue;
@@ -385,6 +418,20 @@ export function countInboxAttention(map: Record<string, InboxRecord>, now = Date
   return Object.values(map).filter(r =>
     !isSnoozed(r, todayISO) && (r.status === 'novo' || r.status === 'akcija' || hasCalendarReminderWarning(r) || hasUnansweredLetterWarning(r, now)),
   ).length;
+}
+
+/** Changes one record and saves the map. Null when the document has no record. */
+export function patchInbox(
+  docId: string,
+  change: (r: InboxRecord) => void,
+  storage: Pick<Storage, 'getItem' | 'setItem'> | undefined = typeof localStorage !== 'undefined' ? localStorage : undefined,
+): InboxRecord | null {
+  const map = loadInboxMap(storage);
+  const rec = map[docId];
+  if (!rec) return null;
+  change(rec);
+  saveInboxMap(map, storage);
+  return rec;
 }
 
 function extractPlainTextFromStoredData(data: any): string {
@@ -620,9 +667,10 @@ export async function openSmartInboxModal(onOpenDoc?: (id: string) => void, onCh
     'data-testid': 'inbox-batch-btn',
     onclick: async () => {
       const docs = await listRecent();
+      const { loadDocPages } = await import('../core/pdftext');
       for (const d of docs) {
-        const data = await getData(d.id).catch(() => undefined);
-        upsertInboxFromDoc(d.id, d.name, extractPlainTextFromStoredData(data));
+        const pages = await loadDocPages(d.id, 5).catch(() => []);
+        upsertInboxFromDoc(d.id, d.name, pages.map(p => p.text).join('\n'));
       }
       toast(`✓ (${docs.length})`, 2000);
       onChanged?.();

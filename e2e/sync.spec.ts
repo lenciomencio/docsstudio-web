@@ -425,7 +425,7 @@ test('openable copies in Drive: created next to the .docsstudio.json, updated in
   await B.page.keyboard.press('Escape');
   await expect(B.page.locator('.recent')).toHaveCount(4, { timeout: 15_000 });
   // delete -> both files go to the Drive trash
-  await A.page.locator('.recent').filter({ hasText: 'Ugovor' }).getByRole('button', { name: /Obriši/ }).click();
+  await A.page.locator('.recent').filter({ has: A.page.locator('strong', { hasText: 'Ugovor' }) }).getByRole('button', { name: /Obriši/ }).click();
   await A.page.locator('.modal .btn.danger').click();
   await expect.poll(() => w.trashed, { timeout: 15_000 }).toBe(true);
   expect(drive.docs().some(f => f.name.startsWith('Ugovor'))).toBe(false);

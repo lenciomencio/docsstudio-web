@@ -3,9 +3,10 @@ import { h, modal, toast } from '../ui';
 import { t71 } from '../i18n71';
 import { getLang, isLang, type Lang } from '../i18n';
 import { AI_LANGUAGES, confirmAiExternalSendWithRedaction } from '../ai/panel';
-import { AI_PROVIDERS, aiReady, callAi, loadAiSettings } from '../ai/ai';
+import { AI_PROVIDERS, aiReady, callAi, configuredProviders, loadAiSettings, modelFor, type AiProviderId } from '../ai/ai';
 import { maskForRoundTrip } from './piiCheck';
-import { translatePdfLayout, translatedName, translatePrompt, parseNumbered, parsePageRange, readBlocks, type BgSampler, type Translator } from '../core/pdfTranslate';
+import { translatePdfLayout, translatedName, translatePrompt, parseNumbered, parsePageRange, parseCustomRange, formatPages, readBlocks, type BgSampler, type Translator } from '../core/pdfTranslate';
+import { recordTranslated, translateProgress } from '../core/translateProgress';
 import { glossaryTranslate } from '../core/glossaryDe';
 import { openPdf, renderPdfPage } from '../core/pdftext';
 import { loadFonts } from '../fonts';
@@ -37,19 +38,32 @@ export interface PdfTranslateModalOptions {
   autoStart?: boolean;
 }
 
+const ENGINE_KEY = 'ds_translate_engine_v1';
+
 export function openPdfTranslateModal(o: PdfTranslateModalOptions) {
   const st = loadAiSettings();
   const ui = getLang();
   const langs = AI_LANGUAGES.filter(l => l.code !== 'zh' && l.code !== 'ja');
+  const knownTotal = o.pageCount && o.pageCount > 0 ? Math.round(o.pageCount) : 0;
+  const lastLang = translateProgress(o.name, knownTotal)?.lang;
   const defaultLang = o.initialLang && langs.some(l => l.code === o.initialLang)
     ? o.initialLang
-    : (ui === 'de' ? 'en' : ui);
+    : lastLang && langs.some(l => l.code === lastLang) ? lastLang : (ui === 'de' ? 'en' : ui);
   const lang = sel('pdftr-lang', langs.map(l => ({ value: l.code, label: l.label })), defaultLang);
-  const engine = sel('pdftr-engine', [{ value: 'glossary', label: '📴 ' + t71('trGlossary') }, { value: 'ai', label: '✨ ' + t71('trAi') + ' (' + AI_PROVIDERS[st.provider].badge + ')' }], aiReady(st) ? 'ai' : 'glossary');
+  // every provider with a saved key is one tap away; without any key the AI entry still explains what is missing
+  const providers = configuredProviders(st);
+  let savedEngine = '';
+  try { savedEngine = localStorage.getItem(ENGINE_KEY) ?? ''; } catch { /* private mode */ }
+  const engines = [
+    { value: 'glossary', label: '📴 ' + t71('trGlossary') },
+    ...(providers.length ? providers : [st.provider]).map(p => ({ value: 'ai:' + p, label: (p === 'local' ? '🖥️ ' : '✨ ') + AI_PROVIDERS[p].badge + ' · ' + modelFor(st, p) })),
+  ];
+  const engine = sel('pdftr-engine', engines, engines.some(e => e.value === savedEngine) && (providers.length > 0 || savedEngine === 'glossary')
+    ? savedEngine : aiReady(st) ? 'ai:' + st.provider : providers.length ? 'ai:' + providers[0] : 'glossary');
+  const engineProvider = (): AiProviderId | null => (engine.value.startsWith('ai:') ? engine.value.slice(3) as AiProviderId : null);
   const mode = sel('pdftr-mode', [{ value: 'overlay', label: t71('trOverlay') }, { value: 'bilingual', label: t71('trBilingual') }], o.initialMode ?? 'overlay');
 
   const curPage = Math.max(1, Math.round(o.currentPage ?? 1));
-  const knownTotal = o.pageCount && o.pageCount > 0 ? Math.round(o.pageCount) : 0;
   const isLarge = knownTotal > 25;
   let initPagesMode: 'all' | 'current' | 'custom' = 'all';
   let initCustomRange = isLarge ? `${curPage}-${Math.min(knownTotal, curPage + 9)}` : '1-10';
@@ -78,24 +92,53 @@ export function openPdfTranslateModal(o: PdfTranslateModalOptions) {
   const syncPages = () => { pagesCustom.style.display = pagesMode.value === 'custom' ? '' : 'none'; };
   pagesMode.onchange = syncPages; syncPages();
 
-  const status = h('p', { class: 'muted', 'data-testid': 'pdftr-status' });
+  const status = h('p', { class: 'muted', role: 'status', 'data-testid': 'pdftr-status' });
+
+  // continue where the last translation of this document stopped
+  const progressBox = h('div', { class: 'v6-alert info', 'data-testid': 'pdftr-progress' });
+  const syncProgress = (prefill: boolean) => {
+    const p = translateProgress(o.name, knownTotal, lang.value);
+    progressBox.style.display = p ? '' : 'none';
+    if (!p) return;
+    const next = p.next && (p.next.from === p.next.to ? String(p.next.from) : p.next.from + '–' + p.next.to);
+    const count = p.next ? p.next.to - p.next.from + 1 : 0;
+    progressBox.replaceChildren(
+      h('span', {}, '📌 ' + (next ? t71('trLastPage', { p: p.last, n: count, r: next }) : t71('trAllDone', { n: knownTotal }))),
+      ...(next ? [btn('▶ ' + t71('trNextBtn', { n: count, r: next }), 'pdftr-next10', () => { useRange(p.next!); void runTranslation(); }, 'primary')] : []),
+    );
+    if (prefill && p.next) useRange(p.next);
+  };
+  const useRange = (r: { from: number; to: number }) => {
+    pagesMode.value = 'custom';
+    pagesCustom.value = r.from === r.to ? String(r.from) : r.from + '-' + r.to;
+    syncPages();
+  };
+  lang.onchange = () => syncProgress(!o.initialPages);
   const hint = muted('');
-  const sync = () => { hint.textContent = t71(engine.value === 'glossary' ? 'trGlossaryHint' : st.provider === 'local' ? 'trLocalHint' : 'trAiHint'); };
-  engine.onchange = sync; sync();
+  const sync = () => { hint.textContent = t71(engine.value === 'glossary' ? 'trGlossaryHint' : engineProvider() === 'local' ? 'trLocalHint' : 'trAiHint'); };
+  engine.onchange = () => { sync(); try { localStorage.setItem(ENGINE_KEY, engine.value); } catch { /* private mode */ } };
+  sync();
 
   let busy = false;
   const runTranslation = async () => {
     if (busy) return;
-    busy = true;
+    // checked before anything is read or sent: an empty or unclear range must never mean "all pages"
+    const badRange = () => {
+      status.className = 'error'; status.textContent = t71('trPagesInvalid');
+      pagesCustom.setAttribute('aria-invalid', 'true'); pagesCustom.focus();
+    };
+    pagesCustom.removeAttribute('aria-invalid');
+    if (pagesMode.value === 'custom' && !parseCustomRange(pagesCustom.value, knownTotal || 100_000)) { badRange(); return; }
+    busy = true; startBtn.disabled = true;
     status.className = 'muted'; status.textContent = t71('working');
     let doc: any;
     try {
       const bytes = (await o.getBytes()).slice();
       doc = await openPdf(bytes);
       const total = doc.numPages;
-      const spec = pagesMode.value === 'all' ? 'all' : pagesMode.value === 'current' ? 'current' : pagesCustom.value.trim();
-      const selectedPages = parsePageRange(spec, total, curPage);
-      if (!selectedPages.length) throw new Error(t71('trPagesInvalid'));
+      const selectedPages = pagesMode.value === 'custom' ? parseCustomRange(pagesCustom.value, total) : parsePageRange(pagesMode.value === 'current' ? 'current' : 'all', total, curPage);
+      if (!selectedPages?.length) { badRange(); return; }
+      const range = formatPages(selectedPages), targetLang = lang.value;
       const isSubset = selectedPages.length < total;
 
       let translate: Translator;
@@ -104,22 +147,23 @@ export function openPdfTranslateModal(o: PdfTranslateModalOptions) {
         translate = async a => a.map(s => glossaryTranslate(s, lang.value as Lang));
       } else {
         const s = loadAiSettings();
-        if (!aiReady(s)) throw new Error(t71('aiNeedKey'));
+        const chosen = engineProvider()!;
+        if (!aiReady({ ...s, provider: chosen })) throw new Error(t71('aiNeedKey'));
         let mask = false;
-        if (s.provider !== 'local') {
+        if (chosen !== 'local') {
           const all = (await readBlocks(bytes, isSubset ? selectedPages : undefined)).blocks.map(b => b.text).join('\n');
-          const c = await confirmAiExternalSendWithRedaction(AI_PROVIDERS[s.provider].name, o.name, all);
-          if (!c.approved) { status.textContent = ''; busy = false; return; }
+          const c = await confirmAiExternalSendWithRedaction(AI_PROVIDERS[chosen].name, o.name, all);
+          if (!c.approved) { status.textContent = ''; return; }
           mask = c.redacted;
         }
         const target = langs.find(l => l.code === lang.value)!.value;
-        let active = s.provider; let activeModel = s.model;
+        let active = chosen; let activeModel = modelFor(s, chosen);
         translate = async a => {
           const r = mask ? maskForRoundTrip(a.map((x, i) => '[[' + (i + 1) + ']] ' + x).join('\n')) : null;
           const texts = r ? parseNumbered(r.masked, a.length) : a;
           const reply = await callAi(active, s.apiKeys[active] ?? '', activeModel, [{ role: 'user', content: translatePrompt(texts, target) }], undefined, {
             onFailover: (from, to) => {
-              active = to; activeModel = AI_PROVIDERS[to].defaultModel;
+              active = to; activeModel = modelFor(s, to);
               toast(AI_PROVIDERS[from].badge + ' → ' + AI_PROVIDERS[to].badge, 3000);
             },
           });
@@ -133,21 +177,25 @@ export function openPdfTranslateModal(o: PdfTranslateModalOptions) {
         sampleBg: makeBgSampler(doc),
         annexTitle: t71('trAnnex'),
         pages: isSubset ? selectedPages : undefined,
-        onProgress: (a, b) => { status.textContent = t71('trProgress', { a, b }); },
+        onProgress: (a, b) => { status.textContent = t71('trProgressPages', { r: range, a, b }); },
       });
       if (r.pagesWithoutText.length === selectedPages.length) throw new Error(t71('trScan'));
       if (!r.translated && !r.overflow.length) throw new Error(t71('trNothing'));
+      recordTranslated(o.name, total, targetLang, selectedPages);
       const id = await storeNewPdf(r.bytes, translatedName(o.name));
       m.close();
       toast(t71('trDone', { n: r.translated }) + (r.overflow.length ? ' ' + t71('trOverflow', { n: r.overflow.length }) : ''), 5000);
       location.hash = '#/edit/' + id;
     } catch (e) { status.className = 'error'; status.textContent = (e as Error).message; }
-    finally { busy = false; await doc?.loadingTask?.destroy?.(); }
+    finally { busy = false; startBtn.disabled = false; await doc?.loadingTask?.destroy?.(); }
   };
 
+  const startBtn = btn('🌐 ' + t71('trStart'), 'pdftr-start', runTranslation, 'primary') as HTMLButtonElement;
+  syncProgress(!o.initialPages);
   const m = modal(t71('trTitle'), h('div', { class: 'stack', 'data-testid': 'pdftr-modal' },
     h('div', { class: 'v6-alert ok' }, '🛟 ' + t71('trSafe')),
     field(t71('trLang'), lang),
+    progressBox,
     field(t71('trPages'), pagesMode),
     pagesCustom,
     pagesHint,
@@ -157,12 +205,12 @@ export function openPdfTranslateModal(o: PdfTranslateModalOptions) {
     status,
     h('div', { class: 'row end' },
       btn(t71('cancel'), 'pdftr-cancel', () => m.close()),
-      btn('🌐 ' + t71('trStart'), 'pdftr-start', runTranslation, 'primary'),
+      startBtn,
     ),
   ));
 
   if (o.autoStart) {
-    const canAutoRun = (engine.value === 'ai' && aiReady(st)) || (engine.value === 'glossary' && isLang(lang.value) && lang.value !== 'de');
+    const canAutoRun = (!!engineProvider() && aiReady({ ...st, provider: engineProvider()! })) || (engine.value === 'glossary' && isLang(lang.value) && lang.value !== 'de');
     if (canAutoRun) setTimeout(() => { void runTranslation(); }, 0);
   }
 }

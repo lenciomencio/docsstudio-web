@@ -6,6 +6,8 @@ import { dashboardStrip, openCasesModal } from './utils/casesUi';
 import { tools71, openToolsModal, openPhoneWifiModal } from './utils/safetyUi';
 import { openCommandPalette } from './utils/commandPalette';
 import './style.css';
+import { applyTheme } from './utils/theme';
+import { buildInboxHome, setHomeView } from './utils/inboxHome';
 import { h, toast, confirmBox, pickFile, ask, fmtSize, closeTopOverlay, closeAllOverlays } from './ui';
 import { LANGS, isLang, t, getLang, setLang, onLangChange, locale, Lang } from './i18n';
 import { listRecent, getMeta, getData, saveDoc, putDoc, deleteDoc, newId, Meta, DocType, renameDoc, requestPersistence, cloudAll } from './store';
@@ -41,9 +43,10 @@ export const TYPE_INFO: Record<DocType, { label: string; icon: string; color: st
 };
 
 const app = document.getElementById('app')!;
+applyTheme();
 import { IMG_EXT, buildLaunchFile, detectMagicFromBytes, mimeForImageExt } from './core/filedetect';
 
-export const APP_VERSION = '4.2.4';
+export const APP_VERSION = '4.2.5';
 
 function langSwitch() {
   const sel = h('select', { class: 'lang-select', 'data-testid': 'lang-select', 'aria-label': t('language') },
@@ -141,9 +144,10 @@ export async function importFile(file: File) {
   }
 }
 
+let homeTurn = 0;
 async function home() {
+  const mine = ++homeTurn;
   document.title = 'DocsStudio';
-  const list = h('div', { class: 'recent-list' }, h('p', { class: 'muted' }, t('loading')));
   const openBtn = h('button', { class: 'btn primary big', 'data-testid': 'open-file', onclick: async () => {
     const files = await pickFile('.pdf,.docx,.xlsx,.xls,.csv,.ods,.pptx,.xml,application/pdf,application/xml,text/xml,image/*', true);
     if (files.length) await importFiles(files);
@@ -314,77 +318,22 @@ async function home() {
     h('button', { class: 'v6-hub-btn', 'data-testid': 'home-tools71', onclick: () => openToolsModal(tools) }, h('span', {}, '🧩 ' + t71('hubTools'))),
   );
 
-  const page = h('div', { class: 'home' },
-    h('header', { class: 'home-head' }, h('div', { class: 'logo' }, h('img', { class: 'logo-img', src: './icons/icon-192.png', alt: 'DocsStudio' })), h('div', {}, h('h1', {}, 'DocsStudio'), h('p', { class: 'muted' }, t('tagline'))), syncChip(), langSwitch()),
-    walletBanner,
-    strip,
-    v6Hub,
-    h('div', { class: 'home-actions' }, openBtn, scanBtn, pdfToolsBtn, diffBtn, vaultBtn, giroBtn, trashBtn, backupBtn, wifiBtn),
-    globalSearchInput,
-    globalSearchResults,
-    h('h2', { class: 'section' }, t('newDocument')),
-    h('div', { class: 'new-grid' },
-      (['docx', 'xlsx', 'pptx', 'pdf'] as DocType[]).map(ty => h('button', { class: 'new-card', 'data-testid': 'new-' + ty, onclick: () => newOf(ty) }, badge(ty),
-        h('span', {}, ty === 'docx' ? t('wordDoc') : ty === 'xlsx' ? t('excelSheet') : ty === 'pptx' ? t('presentation') : t('blankPdf'))))),
-    h('h2', { class: 'section' }, tr('templates')),
-    h('div', { class: 'tpl-grid', 'data-testid': 'home-templates' },
-      ...((await import('./core/templates')).TEMPLATES.map(tpl =>
-        h('button', { class: 'tpl-card', 'data-testid': 'tpl-' + tpl.id, onclick: () => createDoc(tpl.type, tpl.title, tpl.buildState()) },
-          h('span', { class: 'tpl-icon' }, tpl.icon),
-          h('span', { class: 'tpl-meta' }, h('strong', {}, trx(tpl.id + ':t', tpl.title)), h('small', { class: 'muted' }, trx(tpl.id + ':s', tpl.subtitle))),
-        ),
-      )),
-    ),
-    h('h2', { class: 'section' }, t('recentFiles')),
-    filter,
-    list,
-    isIos && !standalone ? h('div', { class: 'hint' }, h('strong', {}, t('installHintTitle')), t('installHint1'), h('b', {}, t('installHintShare')), t('installHint2'), h('b', {}, t('installHintAdd')), t('installHint3')) : null,
-    h('p', { class: 'foot muted' }, t('footer', { v: APP_VERSION }) + ' · ' + tr('offline')));
-  page.addEventListener('dragover', e => { e.preventDefault(); page.classList.add('drop-active'); });
-  page.addEventListener('dragleave', e => { if (e.target === page) page.classList.remove('drop-active'); });
-  page.addEventListener('drop', async e => {
-    e.preventDefault();
-    page.classList.remove('drop-active');
-    const files = Array.from(e.dataTransfer?.files || []);
-    if (files.length) await importFiles(files);
-  });
-  app.replaceChildren(page);
-  const [recent, clouds] = await Promise.all([listRecent(), cloudAll()]);
+  const [recent, clouds, { TEMPLATES }] = await Promise.all([listRecent(), cloudAll(), import('./core/templates')]);
+  // a newer refresh has started meanwhile, or a document was opened: do not put an old start screen on top of it
+  if (mine !== homeTurn || /^#\/edit\//.test(location.hash)) return;
   const tagsMap = loadDocTags();
   let activeTag: DocTag | 'ALL' = 'ALL';
   const tagBar = h('div', { class: 'tag-bar', 'data-testid': 'tag-bar' });
-  list.before(tagBar);
+  const isHidden = (id: string) => !!vault && !vaultUnlocked && isDocLocked(id);
+  const lockedCount = recent.filter(m => isHidden(m.id)).length;
+  const lockedRow = lockedCount ? h('button', { class: 'recent recent-open drive-import-row', 'data-testid': 'vault-locked-banner', onclick: () => openVaultModal(() => home()) },
+    h('span', { class: 'badge', style: { background: '#475569' } }, '🔒'),
+    h('span', { class: 'recent-text' }, h('strong', {}, '🔒 ' + lockedCount), h('small', { class: 'muted' }, t7('vaultUnlockTitle')))) : null;
+  if (recent.length > 3) filter.style.display = '';
 
-  function renderRecentList() {
-    const vNow = loadVault();
-    const unlockedNow = isVaultSessionUnlocked();
-    const visible = recent.filter(m => {
-      if (vNow && !unlockedNow && isDocLocked(m.id)) return false;
-      if (activeTag !== 'ALL' && tagsMap[m.id] !== activeTag) return false;
-      return true;
-    });
-    const hiddenLockedCount = recent.filter(m => vNow && !unlockedNow && isDocLocked(m.id)).length;
-
-    const nodes: HTMLElement[] = [];
-    if (hiddenLockedCount > 0) {
-      nodes.push(h('button', { class: 'recent recent-open drive-import-row', 'data-testid': 'vault-locked-banner', onclick: () => openVaultModal(() => home()) },
-        h('span', { class: 'badge', style: { background: '#475569' } }, '🔒'),
-        h('span', { class: 'recent-text' },
-          h('strong', {}, '🔒 ' + hiddenLockedCount),
-          h('small', { class: 'muted' }, t7('vaultUnlockTitle')),
-        ),
-      ));
-    }
-
-    for (const m of visible) {
-      const curTag = tagsMap[m.id];
-      const locked = isDocLocked(m.id);
-      const inb = inboxMapNow[m.id];
-      nodes.push(h('div', { class: 'recent', 'data-doc-id': m.id },
-        h('button', { class: 'recent-open', onclick: () => { location.hash = '#/edit/' + m.id; } }, badge(m.type),
-          h('span', { class: 'recent-text' },
-            h('strong', {}, (locked ? '🔒 ' : '') + m.name, curTag ? h('span', { class: 'doc-tag-badge' }, trx('tag:' + curTag, curTag)) : null, inb ? h('span', { class: 'doc-status-badge', style: { background: statusMeta(inb.status).color } }, statusMeta(inb.status).label) : null),
-            h('small', {}, TYPE_INFO[m.type].label + ' · ' + new Date(m.updated).toLocaleString(locale(), { dateStyle: 'medium', timeStyle: 'short' }) + (m.size ? ' · ' + fmtSize(m.size) : '') + (clouds[m.id]?.pending ? ' · ☁️ ' + t('syncCloudOnly') : '')))),
+  const rowTools = (m: Meta): HTMLElement[] => {
+    const curTag = tagsMap[m.id], locked = isDocLocked(m.id);
+    return [
         h('button', { class: 'icon-btn', title: 'Tag / Sef', 'aria-label': 'Tag ili Sef', onclick: async () => {
           const { choose } = await import('./ui');
           const act = await choose(m.name, [
@@ -405,37 +354,77 @@ async function home() {
           }
         } }, '🏷️'),
         h('button', { class: 'icon-btn', 'aria-label': t('rename'), onclick: async () => { const n = await ask(t('rename'), { value: m.name }); if (n) { await renameDoc(m.id, n.trim()); home(); } } }, '✎'),
-        h('button', { class: 'icon-btn', 'aria-label': t('delete'), onclick: async () => { if (await confirmBox(t('deleteFileTitle'), t('deleteFileText', { name: m.name }))) { const prevData = await getData(m.id); await moveToTrash(m, prevData); await deleteDoc(m.id); await removeFromSearchIndex(m.id); scheduleSync(); toast(t7('trashTitle') + ' ✓', 2200); home(); } } }, '🗑')));
-    }
-
-    if (!nodes.length) nodes.push(h('p', { class: 'muted empty' }, t('noFiles')));
-    list.replaceChildren(...nodes);
-  }
-
-  function renderTagBar() {
-    tagBar.replaceChildren(
-      h('button', { class: 'tag-pill' + (activeTag === 'ALL' ? ' on' : ''), onclick: () => { activeTag = 'ALL'; renderTagBar(); renderRecentList(); } }, trx('tag:ALL', 'Sve')),
-      ...DOC_TAGS.map(tg => h('button', {
-        class: 'tag-pill' + (activeTag === tg ? ' on' : ''),
-        onclick: () => { activeTag = tg; renderTagBar(); renderRecentList(); },
-      }, trx('tag:' + tg, tg))),
-    );
-  }
+        h('button', { class: 'icon-btn', 'aria-label': t('delete'), onclick: async () => { if (await confirmBox(t('deleteFileTitle'), t('deleteFileText', { name: m.name }))) { const prevData = await getData(m.id); await moveToTrash(m, prevData); await deleteDoc(m.id); await removeFromSearchIndex(m.id); scheduleSync(); toast(t7('trashTitle') + ' ✓', 2200); home(); } } }, '🗑'),
+    ];
+  };
+  const inboxHome = buildInboxHome({
+    docs: recent.filter(m => !isHidden(m.id)),
+    lockedRow,
+    header: { sync: syncChip(), lang: langSwitch(), tagline: t('tagline'), offline: !!bridge || !!navigator.serviceWorker?.controller },
+    search: { input: globalSearchInput, results: globalSearchResults },
+    alerts: [walletBanner],
+    openButton: openBtn,
+    tagBar, filter,
+    tagMatches: id => activeTag === 'ALL' || tagsMap[id] === activeTag,
+    badge: m => badge(m.type),
+    rowTitle: m => [(isDocLocked(m.id) ? '🔒 ' : '') + m.name, tagsMap[m.id] ? h('span', { class: 'doc-tag-badge' }, trx('tag:' + tagsMap[m.id], tagsMap[m.id]!)) : null],
+    rowSub: m => TYPE_INFO[m.type].label + ' · ' + new Date(m.updated).toLocaleString(locale(), { dateStyle: 'medium', timeStyle: 'short' }) + (m.size ? ' · ' + fmtSize(m.size) : '') + (clouds[m.id]?.pending ? ' · ☁️ ' + t('syncCloudOnly') : ''),
+    rowTools,
+    emptyText: t('noFiles'),
+    noMatchText: t('noMatches'),
+    extras: [
+      v6Hub,
+      strip,
+      h('div', { class: 'home-actions' }, scanBtn, pdfToolsBtn, diffBtn, vaultBtn, giroBtn, trashBtn, backupBtn, wifiBtn),
+    h('h2', { class: 'section' }, t('newDocument')),
+    h('div', { class: 'new-grid' },
+      (['docx', 'xlsx', 'pptx', 'pdf'] as DocType[]).map(ty => h('button', { class: 'new-card', 'data-testid': 'new-' + ty, onclick: () => newOf(ty) }, badge(ty),
+        h('span', {}, ty === 'docx' ? t('wordDoc') : ty === 'xlsx' ? t('excelSheet') : ty === 'pptx' ? t('presentation') : t('blankPdf'))))),
+    h('h2', { class: 'section' }, tr('templates')),
+    h('div', { class: 'tpl-grid', 'data-testid': 'home-templates' },
+      ...(TEMPLATES.map(tpl =>
+        h('button', { class: 'tpl-card', 'data-testid': 'tpl-' + tpl.id, onclick: () => createDoc(tpl.type, tpl.title, tpl.buildState()) },
+          h('span', { class: 'tpl-icon' }, tpl.icon),
+          h('span', { class: 'tpl-meta' }, h('strong', {}, trx(tpl.id + ':t', tpl.title)), h('small', { class: 'muted' }, trx(tpl.id + ':s', tpl.subtitle))),
+        ),
+      )),
+    ),
+    ],
+    foot: [
+      ...(isIos && !standalone ? [h('div', { class: 'hint' }, h('strong', {}, t('installHintTitle')), t('installHint1'), h('b', {}, t('installHintShare')), t('installHint2'), h('b', {}, t('installHintAdd')), t('installHint3'))] : []),
+      h('p', { class: 'foot muted' }, t('footer', { v: APP_VERSION }) + ' · ' + tr('offline')),
+    ],
+    openDoc: id => { location.hash = '#/edit/' + id; },
+    importFiles,
+    createReply: (title, html) => { void createDoc('docx', title, { html }); },
+    nav: {
+      wallet: () => { void openDocWalletModal((id) => { location.hash = '#/edit/' + id; }, () => home()); },
+      compare: () => diffBtn.click(),
+      convert: async () => { const { openConvertCenterModal } = await import('./utils/convertCenter'); openConvertCenterModal(); },
+      scan: () => { void launchScanner(); },
+      newPdf: () => { void newOf('pdf'); },
+      backup: () => backupBtn.click(),
+    },
+  });
+  const page = inboxHome.page;
+  page.addEventListener('dragover', e => { e.preventDefault(); page.classList.add('drop-active'); });
+  page.addEventListener('dragleave', e => { if (e.target === page) page.classList.remove('drop-active'); });
+  page.addEventListener('drop', async e => {
+    e.preventDefault();
+    page.classList.remove('drop-active');
+    const files = Array.from(e.dataTransfer?.files || []);
+    if (files.length) await importFiles(files);
+  });
+  const renderTagBar = () => {
+    tagBar.replaceChildren(...(['ALL', ...DOC_TAGS] as const).map(tg => h('button', {
+      class: 'tag-pill' + (activeTag === tg ? ' on' : ''),
+      onclick: () => { activeTag = tg; renderTagBar(); inboxHome.refreshRows(); },
+    }, trx('tag:' + tg, tg === 'ALL' ? 'Sve' : tg))));
+  };
   renderTagBar();
-  renderRecentList();
-  if (recent.length > 3) {
-    const { foldText } = await import('./core/fold');
-    const rows = Array.from(list.querySelectorAll<HTMLElement>('.recent'));
-    const none = h('p', { class: 'muted empty', 'data-testid': 'recent-none', style: { display: 'none' } }, t('noMatches'));
-    list.append(none);
-    filter.style.display = '';
-    filter.oninput = () => {
-      const q = foldText(filter.value.trim());
-      let shown = 0;
-      rows.forEach((r, i) => { const ok = !q || foldText(recent[i].name).includes(q); r.style.display = ok ? '' : 'none'; if (ok) shown++; });
-      none.style.display = shown ? 'none' : '';
-    };
-  }
+  const top = app.querySelector('.ib-main')?.scrollTop ?? 0;
+  app.replaceChildren(page);
+  if (top) page.querySelector('.ib-main')!.scrollTop = top; // a refresh keeps the place in the list
 }
 
 /** Opens a large PDF directly from a local byte-range stream URL without loading it into RAM or IndexedDB. */
@@ -492,20 +481,32 @@ async function route() {
 let saving: Promise<void> = Promise.resolve();
 /** Android: the web home screen (recents incl. documents from Google Drive) was opened from the native app. */
 let androidHome = false;
+/** While the Android launch request is read, taking over the app language must not route (that would close the screen). */
+let booting = false;
 
 /** Inside the Android app: language comes from the app, the launch request decides what to open. */
 async function androidBoot() {
   if (!bridge) return;
   document.documentElement.classList.add('android');
   const l = bridge.getLang();
-  if (isLang(l)) setLang(l);
+  booting = true;
+  try { if (isLang(l)) setLang(l); } finally { booting = false; }
   try { for (const id of JSON.parse(bridge.pendingDeletes() || '[]')) await deleteDoc(String(id)); } catch (e) { console.error(e); }
   await initSync(refreshHome);
   const launch = JSON.parse(bridge.getLaunch() || '{}');
   // system back button from the native side
   // back closes an open dialog / reading view first; only then leaves the document
   (window as any).__dsBack = () => { if (closeTopOverlay()) return; if (/^#\/edit\//.test(location.hash)) location.hash = '#/'; else { saving.then(() => bridge!.close()); } };
-  if (launch.mode === 'home') { androidHome = true; await route(); return; }
+  if (launch.mode === 'home') {
+    androidHome = true;
+    // the native start screen can ask for a part of the workspace directly
+    const want = String(launch.type || '');
+    if (want === 'calendar' || want === 'categories') setHomeView(want);
+    await route();
+    const tap: Record<string, string> = { scan: 'quick-scanner', convert: 'quick-converter', ai: 'quick-ai', wallet: 'home-wallet', behoerden: 'home-behoerden', settings: 'bottom-settings' };
+    if (tap[want]) document.querySelector<HTMLElement>('[data-testid="' + tap[want] + '"]')?.click();
+    return;
+  }
   if (launch.mode === 'resume' && launch.id) {
     if (await getMeta(launch.id)) { location.hash = '#/edit/' + launch.id; return; }
     toast(t('fileNotFound')); setTimeout(() => bridge!.close(), 1500); return;
@@ -526,7 +527,7 @@ async function androidBoot() {
 }
 
 window.addEventListener('hashchange', route);
-onLangChange(() => { route(); });
+onLangChange(() => { if (!booting) route(); });
 /** Google Drive brought new or changed documents: refresh the recents list if it is on screen and no dialog is open. */
 function refreshHome() {
   if (/^#\/edit\//.test(location.hash) || (bridge && !androidHome)) return;

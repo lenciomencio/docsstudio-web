@@ -60,6 +60,7 @@ test('pdf: reading view reflows paragraphs, text size, read aloud from current p
   expect(await body.evaluate(e => parseFloat(getComputedStyle(e).fontSize))).toBe(fs0 + 4);
   await page.screenshot({ path: SHOTS + 'v16-reader.png' });
   await page.getByTestId('reader-read').click();
+  await page.getByTestId('tts-play').click(); // the button opens the reading bar (voice, speed), Play starts it
   await expect(page.getByTestId('reader-read')).toHaveText('⏹');
   expect((await page.evaluate(() => (window as any).__said.join(' ')))).toContain('Druga stranica');
   await page.getByTestId('reader-read').click();
@@ -69,6 +70,7 @@ test('pdf: reading view reflows paragraphs, text size, read aloud from current p
   // viewbar read aloud: whole document from the current page; finishing resets the button
   await page.evaluate(() => { (window as any).__said.length = 0; });
   await page.getByTestId('read-aloud-btn').click();
+  await page.getByTestId('tts-play').click();
   await expect(page.getByTestId('read-aloud-btn')).toHaveText('⏹');
   await expect.poll(() => page.evaluate(() => (window as any).__said.length)).toBeGreaterThan(0);
   const said = await page.evaluate(() => (window as any).__said.join(' '));
@@ -91,6 +93,7 @@ test('pdf: read aloud goes through the Android TextToSpeech bridge when present'
   await page.goto('http://localhost:4174/index.html');
   await page.locator('.pdf-page').first().locator('.textLayer span').first().waitFor({ timeout: 60_000 });
   await page.getByTestId('read-aloud-btn').click();
+  await page.getByTestId('tts-play').click();
   await expect.poll(() => page.evaluate(() => (window as any).__spoken.length)).toBe(1);
   const sp = await page.evaluate(() => (window as any).__spoken[0]);
   expect(JSON.parse(sp.json).join(' ')).toContain('prva rečenica');
@@ -144,7 +147,8 @@ test('word: find & replace ignores case and accents; replace all; table rows and
   await page.getByTestId('find-close').click();
   // read aloud reads the document
   await page.getByTestId('doc-read').click();
-  expect(await page.evaluate(() => (window as any).__said.join(' '))).toContain('Ana ide kući');
+  await page.getByTestId('tts-play').click();
+  await expect.poll(() => page.evaluate(() => (window as any).__said.join(' '))).toContain('Ana ide kući');
   await page.getByTestId('doc-read').click();
   // table operations
   await ed.click();
@@ -178,10 +182,11 @@ test('scan with camera: photo -> PDF -> text recognised automatically -> searcha
     ['Sehr geehrter Herr Peric,', 'vielen Dank für Ihren Einkauf.', 'Bitte zahlen Sie den Betrag', 'bis zum Monatsende.'].forEach((l, i) => g.fillText(l, 100, 360 + i * 80));
     return c.toDataURL('image/png').split(',')[1];
   });
-  const [fc] = await Promise.all([page.waitForEvent('filechooser'), page.getByTestId('scan-doc').click()]);
+  await page.getByTestId('scan-doc').click();
+  const [fc] = await Promise.all([page.waitForEvent('filechooser'), page.getByTestId('scan-camera').click()]);
   expect(await fc.element().getAttribute('capture')).toBe('environment');
   await fc.setFiles({ name: 'scan.png', mimeType: 'image/png', buffer: Buffer.from(b64, 'base64') });
-  await page.getByText('Gotovo – napravi PDF').click();
+  await page.getByTestId('scan-make-pdf').click();
   await page.locator('.pdf-page').first().locator('.ocr-word').first().waitFor({ timeout: 240_000 });
   // search finds recognised words
   await page.getByTestId('search-btn').click();

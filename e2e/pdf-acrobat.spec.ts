@@ -262,15 +262,21 @@ test('pdf redaction really removes the text; password protect + open protected f
 
 test('pdf convert: Word, Excel, images, compress; images -> PDF; Excel/PowerPoint -> PDF', async ({ page }) => {
   await openPdf(page, await makePdf(2));
-  await tools(page, 'tool-to-word');
+  await tools(page, 'tool-to-word'); // opens straight in the Word editor
+  await expect(page.getByTestId('doc-editor')).toContainText('Hello world from DocsStudio 2', { timeout: 30_000 });
+  await page.getByTestId('export').click();
+  await page.getByRole('button', { name: /Word \(\.docx\)/ }).click();
   const docx = await download(page);
   expect((await mammoth.extractRawText({ buffer: docx })).value).toContain('Hello world from DocsStudio 2');
-  await closeModal(page);
-  await tools(page, 'tool-to-excel');
+  await openPdf(page, await makePdf(2));
+  await tools(page, 'tool-to-excel'); // opens straight in the Excel editor
+  await page.locator('.grid td').first().waitFor({ timeout: 30_000 });
+  await page.getByTestId('export').click();
+  await page.getByRole('button', { name: /Excel \(\.xlsx\)/ }).click();
   const wb = XLSX.read(await download(page));
   expect(wb.SheetNames.length).toBe(2);
   expect(JSON.stringify(XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1 }))).toContain('Tajni broj');
-  await closeModal(page);
+  await openPdf(page, await makePdf(2));
   await tools(page, 'tool-to-images');
   await page.getByTestId('img-ok').click();
   const zip = await JSZip.loadAsync(await download(page));

@@ -112,7 +112,7 @@ export interface LaunchFileInfo {
  */
 export function buildLaunchFile(bytes: Uint8Array, launch: LaunchFileInfo): File {
   const baseName = (launch.name || 'file').trim() || 'file';
-  const rawExt = (launch.ext || '').replace(/^./, '').trim().toLowerCase();
+  const rawExt = (launch.ext || '').replace(/^\./, '').trim().toLowerCase();
   const rawMime = (launch.mime || '').split(';')[0].trim().toLowerCase();
   const magicImg = detectImageFromBytes(bytes);
   const magic = magicImg || detectMagicFromBytes(bytes);

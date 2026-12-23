@@ -2,7 +2,7 @@ import { copyTextToClipboard } from '../android';
 import { h, choose, modal, toast } from '../ui';
 import { renderMarkdown } from './md';
 import {
-  AI_PROVIDERS, AiMessage, AiProviderId,
+  AI_PROVIDERS, AI_PROVIDER_ORDER, modelFor, selectProvider, setProviderModel, AiMessage, AiProviderId,
   loadAiSettings, saveAiSettings, clearAiKey,
   callAi, aiReady, getAiPrivacy, normalizeLocalUrl, DEFAULT_LOCAL_URL, shareTextToGrokBot, shareFileToGrokBot, OFFICIAL_LETTER_PROMPT, buildLetterDeadlinePrompt,
 } from './ai';
@@ -263,7 +263,7 @@ export function attachAiControls(root: HTMLElement, ctx: AiDocContext): { button
   function renderSettings() {
     const s = loadAiSettings();
     const provSel = h('select', { class: 'input', 'data-testid': 'ai-provider' },
-      (Object.keys(AI_PROVIDERS) as AiProviderId[]).map(id =>
+      AI_PROVIDER_ORDER.map(id =>
         h('option', { value: id, selected: s.provider === id }, AI_PROVIDERS[id].name),
       ),
     ) as HTMLSelectElement;
@@ -285,7 +285,7 @@ export function attachAiControls(root: HTMLElement, ctx: AiDocContext): { button
     provSel.onchange = () => {
       const p = provSel.value as AiProviderId;
       const cur = loadAiSettings();
-      modelInput.value = AI_PROVIDERS[p].defaultModel;
+      modelInput.value = modelFor(cur, p);
       modelInput.placeholder = AI_PROVIDERS[p].defaultModel;
       keyInput.value = cur.apiKeys[p] || '';
       keyInput.placeholder = AI_PROVIDERS[p].keyPlaceholder;
@@ -296,8 +296,7 @@ export function attachAiControls(root: HTMLElement, ctx: AiDocContext): { button
     const saveCurrent = () => {
       const cur = loadAiSettings();
       const p = provSel.value as AiProviderId;
-      cur.provider = p;
-      cur.model = modelInput.value.trim() || AI_PROVIDERS[p].defaultModel;
+      setProviderModel(selectProvider(cur, p), p, modelInput.value);
       if (keyInput.value.trim()) cur.apiKeys[p] = keyInput.value.trim();
       else delete cur.apiKeys[p];
       if (p === 'local') { const u = normalizeLocalUrl(urlInput.value); if (!u) throw new Error(t71('localUrlBad')); cur.localUrl = u; }

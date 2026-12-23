@@ -189,10 +189,11 @@ test.describe('Phase 4 Full Audit (All 12 Web/Mobile Areas @ 390x844)', () => {
     await page.getByTestId('home-vault').click();
     await page.getByTestId('vault-pin-input').fill('2580');
     await page.getByTestId('vault-save-pin').click();
+    await page.getByTestId('vault-recovery-done').click(); // the recovery key is shown once
 
     // Open unlocked Vault, add encrypted note, then Lock
     await page.getByTestId('home-vault').click();
-    await page.locator('input[placeholder*="Naziv"]').fill('Tajna Banka');
+    await page.locator('.modal input[placeholder*="Naziv"]').fill('Tajna Banka');
     await page.locator('textarea[placeholder*="Šifrovani"]').fill('IBAN DE89370400440532013000 Steuer 12345678901');
     await page.getByRole('button', { name: /Dodaj šifrovanu bilješku/ }).click();
     await expect(page.locator('.modal')).toContainText('Tajna Banka');

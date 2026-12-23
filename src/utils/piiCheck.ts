@@ -1,6 +1,7 @@
 // Offline Pre-Share & Pre-AI Sensitive Data (PII) Check + Auto-Redaction.
 import { h, modal } from '../ui';
 import { t7 } from '../i18n7';
+import { getLang } from '../i18n';
 import { loadFormsProfile } from '../core/forms';
 
 export type PiiKind = 'iban' | 'taxId' | 'email' | 'phone' | 'address';
@@ -23,6 +24,13 @@ function maskVal(val: string, keepStart = 4, keepEnd = 3): string {
   if (s.length <= keepStart + keepEnd + 2) return s.slice(0, 2) + '••••';
   return s.slice(0, keepStart) + '••••' + s.slice(-keepEnd);
 }
+
+const KIND_LABEL: Record<string, Partial<Record<PiiKind, string>>> = {
+  sr: { phone: 'Broj telefona', address: 'Adresa' }, 'sr-Cyrl': { email: 'Имејл', phone: 'Број телефона', address: 'Адреса' }, bs: { phone: 'Broj telefona', address: 'Adresa' }, hr: { phone: 'Broj telefona', address: 'Adresa' },
+  de: { email: 'E-Mail', phone: 'Telefonnummer', address: 'Adresse' }, fr: { email: 'E-mail', phone: 'Téléphone', address: 'Adresse' }, es: { email: 'Correo', phone: 'Teléfono', address: 'Dirección' },
+  it: { phone: 'Telefono', address: 'Indirizzo' }, ar: { email: 'البريد الإلكتروني', phone: 'رقم الهاتف', address: 'العنوان' },
+};
+const kindLabel = (f: PiiFinding) => KIND_LABEL[getLang()]?.[f.kind] ?? f.label;
 
 /** Scans document text offline for IBAN, German Steuer-ID, email, phone numbers, and German street/PLZ addresses. */
 export function scanPii(text: string): PiiFinding[] {
@@ -157,7 +165,7 @@ export function confirmShareWithPiiCheck(
   const list = h('div', { class: 'stack' },
     ...findings.slice(0, 10).map(f =>
       h('div', { class: 'einvoice-row' },
-        h('span', {}, '⚠️ ' + f.label),
+        h('span', {}, '⚠️ ' + kindLabel(f)),
         h('code', {}, f.masked),
       ),
     ),
