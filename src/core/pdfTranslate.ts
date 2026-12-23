@@ -252,6 +252,39 @@ export function fitText(text: string, width: number, height: number, size: numbe
   }
 }
 
+const sameBg = (a: [number, number, number], b: [number, number, number]) =>
+  Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1]) + Math.abs(a[2] - b[2]) < 0.12;
+
+/** Split a cover strip wherever the sampled paper colour changes, so a box colour is not painted onto the margin. */
+async function coverRuns(
+  sampleBg: BgSampler | undefined,
+  page: number,
+  left: number,
+  right: number,
+  v: number,
+  size: number,
+  at: (u: number, v: number) => [number, number],
+  fallback: [number, number, number],
+): Promise<{ u: number; w: number; color: [number, number, number] }[]> {
+  if (!sampleBg || right - left < 1) return [{ u: left, w: Math.max(0, right - left), color: fallback }];
+  const step = 2;
+  const sample = async (u0: number, u1: number) =>
+    (await sampleBg(page, [at(u0, v - size * 0.15), at(u1, v + size * 0.7)]).catch(() => null)) ?? fallback;
+  const runs: { u: number; w: number; color: [number, number, number] }[] = [];
+  let start = left;
+  let color = await sample(left, Math.min(right, left + step));
+  for (let u = left + step; u < right; u += step) {
+    const next = await sample(u, Math.min(right, u + step));
+    if (!sameBg(next, color)) {
+      runs.push({ u: start, w: u - start, color });
+      start = u;
+      color = next;
+    }
+  }
+  runs.push({ u: start, w: right - start, color });
+  return runs;
+}
+
 export async function translatePdfLayout(input: Uint8Array, o: { translate: Translator; fonts: PdfFonts; mode?: 'overlay' | 'bilingual'; sampleBg?: BgSampler; onProgress?: (done: number, total: number) => void; annexTitle?: string; pages?: number[] }): Promise<TranslateResult> {
   if (o.pages && !o.pages.length) throw new Error('NO_PAGES');
   const original = input.slice(); // private copy: nothing below can reach the caller's bytes
@@ -330,8 +363,12 @@ export async function translatePdfLayout(input: Uint8Array, o: { translate: Tran
     const first = b.lines[0];
     const bg = (await o.sampleBg?.(b.page, [at(first.u, first.v - b.size * 0.2), at(first.u + first.w, first.v + b.size * 0.8)]).catch(() => null)) ?? [1, 1, 1];
     for (const l of b.lines) {
-      const [x, y] = at(l.u - pad, l.v - b.size * 0.24);
-      page.drawRectangle({ x, y: y + b.size * 0.06, width: l.w + 2 * pad, height: b.size * 0.92, rotate: degrees(b.angle), color: rgb(bg[0], bg[1], bg[2]) });
+      const left = l.u - pad, right = l.u + l.w + pad;
+      const runs = await coverRuns(o.sampleBg, b.page, left, right, l.v, b.size, at, bg);
+      for (const run of runs) {
+        const [x, y] = at(run.u, l.v - b.size * 0.24);
+        page.drawRectangle({ x, y: y + b.size * 0.06, width: run.w, height: b.size * 0.92, rotate: degrees(b.angle), color: rgb(run.color[0], run.color[1], run.color[2]) });
+      }
     }
     const dark = bg[0] * 0.3 + bg[1] * 0.59 + bg[2] * 0.11 < 0.5;
     const color = dark ? rgb(1, 1, 1) : rgb(0.07, 0.07, 0.09);

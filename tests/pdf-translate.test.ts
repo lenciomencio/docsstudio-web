@@ -197,6 +197,43 @@ describe('overlay translation removes the source language', () => {
     expect(text).not.toContain('Deutsch (de)');
   });
 
+  it('does not paint a sampled box colour past the coloured region onto white', async () => {
+    const d = await PDFDocument.create();
+    const page = d.addPage([400, 300]);
+    const font = await d.embedFont(StandardFonts.Helvetica);
+    page.drawRectangle({ x: 40, y: 100, width: 140, height: 36, color: rgb(0.878, 0.969, 0.702) });
+    page.drawText('Hinweistext der weit ueber den gruenen Kasten hinausgeht und im Rand weiterlaeuft', { x: 50, y: 114, size: 9, font });
+    const green: [number, number, number] = [0.878, 0.969, 0.702];
+    const r = await translatePdfLayout(await d.save(), {
+      fonts: testFonts(),
+      translate: async texts => texts.map(() => 'Napomena koja ostaje unutar okvira'),
+      sampleBg: async (_page, corners) => {
+        const x = (corners[0][0] + corners[1][0]) / 2;
+        return x < 180 ? green : [1, 1, 1];
+      },
+    });
+    const loaded = await PDFDocument.load(r.bytes);
+    const { decodePDFRawStream, PDFRawStream, PDFArray } = await import('pdf-lib');
+    const parts: string[] = [];
+    const walk = (obj: any) => {
+      obj = loaded.context.lookup(obj);
+      if (obj instanceof PDFArray) { for (let i = 0; i < obj.size(); i++) walk(obj.get(i)); }
+      else if (obj instanceof PDFRawStream) parts.push(new TextDecoder('latin1').decode(decodePDFRawStream(obj).decode()));
+    };
+    walk(loaded.getPage(0).node.Contents());
+    const stream = parts.join('\n');
+    const greenRects = [...stream.matchAll(/0\.87\d* 0\.96\d* 0\.70\d* rg[\s\S]{0,160}?1 0 0 1 ([\d.]+) ([\d.]+) cm[\s\S]{0,80}?([\d.]+) ([\d.]+) l/g)];
+    const covers = greenRects.filter(m => Number(m[4]) < 20);
+    expect(covers.length).toBeGreaterThan(0);
+    for (const m of covers) {
+      const x = Number(m[1]), w = Number(m[3]);
+      expect(x + w).toBeLessThanOrEqual(182);
+    }
+    const text = (await pdfPagesText(r.bytes))[0].text;
+    expect(text).toContain('Napomena koja ostaje unutar okvira');
+    expect(text).not.toContain('Hinweistext');
+  });
+
   it('asks for Serbian ijekavian Latin and rejects ekavian and Croatian-only wording', () => {
     const p = translatePrompt(['Hallo'], 'srpski (ijekavica, latinica)');
     expect(p).toMatch(/ijekavian|ijekavica/);
