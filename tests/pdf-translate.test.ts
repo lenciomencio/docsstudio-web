@@ -119,6 +119,68 @@ describe('overlay translation removes the source language', () => {
     expect(text).not.toContain('sehr langer Text');
   });
 
+  it('keeps a TJ array intact when none of its items are removed', async () => {
+    const d = await PDFDocument.create();
+    const page = d.addPage([400, 300]);
+    const font = await d.embedFont(StandardFonts.Helvetica);
+    page.drawText('Andere Zeile bleibt', { x: 40, y: 200, size: 12, font });
+    // A kept TJ array must be rewritten as '[...] TJ', not '[...]] TJ'.
+    const raw = [
+      'BT',
+      '/F1 12 Tf',
+      '1 0 0 1 40 240 Tm',
+      '[(Deuts) 7.9 (c) 21.2 (h \\(de\\))] TJ',
+      'ET',
+    ].join('\n');
+    const loaded = await PDFDocument.load(await d.save());
+    const helv = loaded.getPage(0).node.Resources()!.lookup(loaded.context.obj('Font')) as any;
+    const fontName = helv.keys()[0].toString();
+    const stream = loaded.context.flateStream(raw.replace('/F1', fontName));
+    loaded.getPage(0).node.addContentStream(loaded.context.register(stream));
+    const { stripTextInBoxes } = await import('../src/core/pdfStripText');
+    stripTextInBoxes(loaded, 0, [{ x: 38, y: 196, w: 140, h: 16 }]);
+    const bytes = await loaded.save();
+    const text = (await pdfPagesText(bytes))[0].text;
+    expect(text).toContain('Deutsch (de)');
+    expect(text).not.toContain('Andere Zeile bleibt');
+    const again = await PDFDocument.load(bytes);
+    const contents = again.getPage(0).node.Contents();
+    const { decodePDFRawStream, PDFRawStream, PDFArray } = await import('pdf-lib');
+    const parts: string[] = [];
+    const walk = (obj: any) => {
+      obj = again.context.lookup(obj);
+      if (obj instanceof PDFArray) { for (let i = 0; i < obj.size(); i++) walk(obj.get(i)); }
+      else if (obj instanceof PDFRawStream) parts.push(new TextDecoder('latin1').decode(decodePDFRawStream(obj).decode()));
+    };
+    walk(contents);
+    expect(parts.join('\n')).not.toMatch(/\]\s*\]\s*TJ/);
+    expect(parts.join('\n')).toMatch(/\]\s*TJ/);
+  });
+
+  it('does not translate or paint over invisible OCR text', async () => {
+    const d = await PDFDocument.create();
+    const page = d.addPage([400, 300]);
+    const font = await d.embedFont(StandardFonts.Helvetica);
+    page.drawText('Sichtbarer Satz', { x: 40, y: 240, size: 14, font });
+    const loaded = await PDFDocument.load(await d.save());
+    const helv = loaded.getPage(0).node.Resources()!.lookup(loaded.context.obj('Font')) as any;
+    const fontName = helv.keys()[0].toString();
+    const ocr = loaded.context.flateStream(['BT', '3 Tr', `${fontName} 10 Tf`, '1 0 0 1 40 120 Tm', '(BODEAGUECONDOJDOGO) Tj', 'ET'].join('\n'));
+    loaded.getPage(0).node.addContentStream(loaded.context.register(ocr));
+    const src = await loaded.save();
+    const seen: string[] = [];
+    const r = await translatePdfLayout(src, {
+      fonts: testFonts(),
+      translate: async texts => { seen.push(...texts); return texts.map(() => 'Vidljiva recenica'); },
+    });
+    expect(seen.join(' ')).toContain('Sichtbarer Satz');
+    expect(seen.join(' ')).not.toContain('BODEAGUECONDOJDOGO');
+    const text = (await pdfPagesText(r.bytes))[0].text;
+    expect(text).toContain('Vidljiva recenica');
+    expect(text).toContain('BODEAGUECONDOJDOGO');
+    expect(text).not.toContain('Sichtbarer Satz');
+  });
+
   it('asks for Serbian ijekavian Latin and rejects ekavian and Croatian-only wording', () => {
     const p = translatePrompt(['Hallo'], 'srpski (ijekavica, latinica)');
     expect(p).toMatch(/ijekavian|ijekavica/);

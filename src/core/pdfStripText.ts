@@ -305,7 +305,7 @@ function rewrite(toks: Tok[], boxes: StripBox[], resources: PDFDict | undefined,
 
   const paint = (bytes: Uint8Array): boolean => {
     const adv = showAdvance(gs, bytes);
-    const remove = boxes.length > 0 && hits(adv.box, boxes);
+    const remove = gs.tr !== 3 && gs.tr !== 7 && boxes.length > 0 && hits(adv.box, boxes);
     applyAdvance(gs, adv.tx, adv.ty);
     if (remove) {
       const th = gs.tz / 100 || 1;
@@ -385,7 +385,10 @@ function rewrite(toks: Tok[], boxes: StripBox[], resources: PDFDict | undefined,
       let j = i - 1;
       while (j >= 0 && toks[j].raw !== '[') j--;
       if (j < 0) { emit('TJ'); continue; }
-      const items = toks.slice(j + 1, i);
+      // slice up to TJ still contains the array's own ']'; keeping it would write ']] TJ'
+      let end = i;
+      while (end > j + 1 && toks[end - 1].raw !== ']') end--;
+      const items = toks.slice(j + 1, Math.max(j + 1, end - 1));
       let anyRemoved = false, anyKept = false;
       const rebuilt: string[] = [];
       for (const it of items) {
@@ -395,7 +398,7 @@ function rewrite(toks: Tok[], boxes: StripBox[], resources: PDFDict | undefined,
           rebuilt.push(it.raw);
         } else if (it.k === 's' && it.s) {
           const adv = showAdvance(gs, it.s);
-          const remove = boxes.length > 0 && hits(adv.box, boxes);
+          const remove = gs.tr !== 3 && gs.tr !== 7 && boxes.length > 0 && hits(adv.box, boxes);
           applyAdvance(gs, adv.tx, adv.ty);
           if (remove) {
             anyRemoved = true;

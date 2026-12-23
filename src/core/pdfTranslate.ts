@@ -3,7 +3,7 @@
 // table lines and everything else on the page stay as they are.
 import { PDFDocument, PDFFont, PDFPage, degrees, rgb } from 'pdf-lib';
 import fontkit from '@pdf-lib/fontkit';
-import { openPdf } from './pdftext';
+import { openPdf, pdfjsLib } from './pdftext';
 import { hasRTL, embedRtlFont, drawRtlText, rtlWidth, type RtlFont } from './rtltext';
 import { stripTextInBoxes, type StripBox } from './pdfStripText';
 import type { PdfFonts } from './docmodel';
@@ -61,6 +61,25 @@ const lineStripBox = (line: TLine, size: number, angle: number): StripBox => {
   const x = Math.min(...xs), y = Math.min(...ys);
   return { x, y, w: Math.max(...xs) - x, h: Math.max(...ys) - y };
 };
+/** Rendering modes 3 and 7 paint nothing. OCR layers over photos use them, and must stay untouched. */
+async function withoutInvisibleText<T extends { transform: number[] }>(page: any, items: T[]): Promise<T[]> {
+  try {
+    const { OPS } = await pdfjsLib();
+    const ops = await page.getOperatorList();
+    let mode = 0, x = 0, y = 0;
+    const hidden: { x: number; y: number }[] = [];
+    for (let i = 0; i < ops.fnArray.length; i++) {
+      const fn = ops.fnArray[i], args = ops.argsArray[i];
+      if (fn === OPS.setTextRenderingMode) mode = Number(args?.[0] ?? 0);
+      else if (fn === OPS.setTextMatrix) {
+        const m = args?.[0];
+        if (m) { x = Number(m[4] ?? m.e ?? 0); y = Number(m[5] ?? m.f ?? 0); }
+      } else if ((fn === OPS.showText || fn === OPS.showSpacedText) && (mode === 3 || mode === 7)) hidden.push({ x, y });
+    }
+    if (!hidden.length) return items;
+    return items.filter(it => !hidden.some(h => Math.abs((it.transform?.[4] ?? 0) - h.x) < 0.8 && Math.abs((it.transform?.[5] ?? 0) - h.y) < 0.8));
+  } catch { return items; }
+}
 const letterCount = (s: string) => (s.match(/\p{L}/gu) ?? []).length;
 const attachStripBoxes = (blocks: TBlock[], hidden: TextItem[]) => {
   const hiddenBoxes = hidden.filter(it => it.str?.trim()).map(it => ({ it, box: itemMetrics(it) }));
@@ -191,7 +210,7 @@ export async function readBlocks(bytes: Uint8Array, pageNums?: number[]): Promis
         await page.getOperatorList();
         for (const it of tc.items) if (it.fontName && !bold.has(it.fontName) && page.commonObjs.has(it.fontName)) { const f = page.commonObjs.get(it.fontName); bold.set(it.fontName, !!f?.bold || /bold|black|heavy/i.test(f?.name ?? '')); }
       } catch { /* bold stays unknown */ }
-      const items = tc.items.map((i: any, paint: number) => ({ ...i, bold: bold.get(i.fontName), paint }));
+      const items: TextItem[] = await withoutInvisibleText(page, tc.items.map((i: any, paint: number) => ({ ...i, bold: bold.get(i.fontName), paint })));
       const { visible, hidden } = visibleTextItems(items);
       const b = groupBlocks(visible, n);
       attachStripBoxes(b, hidden);
