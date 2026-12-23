@@ -13,6 +13,19 @@ function testFonts() {
   };
 }
 
+async function pageStream(bytes: Uint8Array): Promise<string> {
+  const loaded = await PDFDocument.load(bytes);
+  const { decodePDFRawStream, PDFRawStream, PDFArray } = await import('pdf-lib');
+  const parts: string[] = [];
+  const walk = (obj: any) => {
+    obj = loaded.context.lookup(obj);
+    if (obj instanceof PDFArray) { for (let i = 0; i < obj.size(); i++) walk(obj.get(i)); }
+    else if (obj instanceof PDFRawStream) parts.push(new TextDecoder('latin1').decode(decodePDFRawStream(obj).decode()));
+  };
+  walk(loaded.getPage(0).node.Contents());
+  return parts.join('\n');
+}
+
 async function multiPagePdf(texts: string[]): Promise<Uint8Array> {
   const d = await PDFDocument.create();
   const f = await d.embedFont(StandardFonts.Helvetica);
@@ -232,6 +245,55 @@ describe('overlay translation removes the source language', () => {
     const text = (await pdfPagesText(r.bytes))[0].text;
     expect(text).toContain('Napomena koja ostaje unutar okvira');
     expect(text).not.toContain('Hinweistext');
+  });
+
+  it('paints the green cover behind a white title instead of sampling the title letters', async () => {
+    const d = await PDFDocument.create();
+    const page = d.addPage([400, 500]);
+    page.drawRectangle({ x: 0, y: 0, width: 400, height: 500, color: rgb(0.55, 0.82, 0.18) });
+    const font = await d.embedFont(StandardFonts.HelveticaBold);
+    page.drawText('TNC 426', { x: 80, y: 300, size: 28, font, color: rgb(1, 1, 1) });
+    const green: [number, number, number] = [0.55, 0.82, 0.18];
+    const r = await translatePdfLayout(await d.save(), {
+      fonts: testFonts(),
+      translate: async texts => texts.map(() => 'TNC 426 prevod naslova'),
+      sampleBg: async (_page, corners) => {
+        const y0 = Math.min(corners[0][1], corners[1][1]), y1 = Math.max(corners[0][1], corners[1][1]);
+        const x0 = Math.min(corners[0][0], corners[1][0]), x1 = Math.max(corners[0][0], corners[1][0]);
+        const hitsTitle = y1 > 298 && y0 < 324 && x1 > 78 && x0 < 210;
+        return hitsTitle ? [1, 1, 1] : green;
+      },
+    });
+    const stream = await pageStream(r.bytes);
+    expect(stream).toMatch(/0\.55\d* 0\.82\d* 0\.18\d* rg[\s\S]{0,90}?1 0 0 1 79\.4 294\.96 cm/);
+    expect(stream).not.toMatch(/1 1 1 rg[\s\S]{0,90}?1 0 0 1 79\.4 294\.96 cm/);
+    const text = (await pdfPagesText(r.bytes))[0].text;
+    expect(text).toContain('prevod');
+    expect(text).toContain('naslova');
+  });
+
+  it('does not paint grey ticks where an older translation overlaps the German text', async () => {
+    const d = await PDFDocument.create();
+    const page = d.addPage([400, 300]);
+    const font = await d.embedFont(StandardFonts.Helvetica);
+    page.drawText('Externer Zugriff', { x: 40, y: 200, size: 12, font });
+    const loaded = await PDFDocument.load(await d.save());
+    loaded.getPage(0).drawText('Spoljni pristup', { x: 40, y: 200, size: 12, font: await loaded.embedFont(StandardFonts.Helvetica) });
+    const r = await translatePdfLayout(await loaded.save(), {
+      fonts: testFonts(),
+      translate: async texts => texts.map(() => 'Vanjski pristup'),
+      sampleBg: async (_page, corners) => {
+        const y0 = Math.min(corners[0][1], corners[1][1]), y1 = Math.max(corners[0][1], corners[1][1]);
+        const hitsInk = y1 > 198 && y0 < 211;
+        return hitsInk ? [0.45, 0.45, 0.45] : [1, 1, 1];
+      },
+    });
+    const stream = await pageStream(r.bytes);
+    expect(stream).not.toMatch(/0\.45\d* 0\.45\d* 0\.45\d* rg/);
+    const text = (await pdfPagesText(r.bytes))[0].text;
+    expect(text).toContain('Vanjski pristup');
+    expect(text).not.toContain('Externer Zugriff');
+    expect(text).not.toContain('Spoljni pristup');
   });
 
   it('asks for Serbian ijekavian Latin and rejects ekavian and Croatian-only wording', () => {

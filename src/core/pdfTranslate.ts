@@ -267,14 +267,22 @@ async function coverRuns(
   fallback: [number, number, number],
 ): Promise<{ u: number; w: number; color: [number, number, number] }[]> {
   if (!sampleBg || right - left < 1) return [{ u: left, w: Math.max(0, right - left), color: fallback }];
-  const step = 2;
-  const sample = async (u0: number, u1: number) =>
-    (await sampleBg(page, [at(u0, v - size * 0.15), at(u1, v + size * 0.7)]).catch(() => null)) ?? fallback;
+  const step = 3;
+  // Sample the paper just above and below the glyphs. A slice through the letters picks up white or grey ink.
+  const sample = async (u: number) => {
+    const half = Math.max(7, size * 0.45);
+    const above = await sampleBg(page, [at(u - half, v + size * 1.08), at(u + half, v + size * 1.28)]).catch(() => null);
+    const below = await sampleBg(page, [at(u - half, v - size * 0.62), at(u + half, v - size * 0.40)]).catch(() => null);
+    if (above && below && sameBg(above, below)) return above;
+    if (above && sameBg(above, fallback)) return above;
+    if (below && sameBg(below, fallback)) return below;
+    return above ?? below ?? fallback;
+  };
   const runs: { u: number; w: number; color: [number, number, number] }[] = [];
   let start = left;
-  let color = await sample(left, Math.min(right, left + step));
+  let color = await sample(left);
   for (let u = left + step; u < right; u += step) {
-    const next = await sample(u, Math.min(right, u + step));
+    const next = await sample(u);
     if (!sameBg(next, color)) {
       runs.push({ u: start, w: u - start, color });
       start = u;
@@ -361,7 +369,7 @@ export async function translatePdfLayout(input: Uint8Array, o: { translate: Tran
     const at = (u: number, v: number): [number, number] => [u * c - v * s, u * s + v * c];
     const pad = 0.6;
     const first = b.lines[0];
-    const bg = (await o.sampleBg?.(b.page, [at(first.u, first.v - b.size * 0.2), at(first.u + first.w, first.v + b.size * 0.8)]).catch(() => null)) ?? [1, 1, 1];
+    const bg = (await o.sampleBg?.(b.page, [at(first.u, first.v + b.size * 1.08), at(first.u + Math.max(12, Math.min(first.w, 24)), first.v + b.size * 1.28)]).catch(() => null)) ?? [1, 1, 1];
     for (const l of b.lines) {
       const left = l.u - pad, right = l.u + l.w + pad;
       const runs = await coverRuns(o.sampleBg, b.page, left, right, l.v, b.size, at, bg);
