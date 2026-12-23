@@ -36,7 +36,7 @@ export interface AndroidBridge {
   setSecureScreen?(enabled: boolean): void;
   /** v7.0+: Native Android PrintManager printing from the WebView */
   printCurrentPage?(jobName: string): void;
-  /** v7.2.6+: Local 127.0.0.1 HTTP proxy for CORS-blocked AI providers (SambaNova, etc.) */
+  /** v7.2.6+: Local 127.0.0.1 HTTP proxy for CORS-blocked AI providers (fallback when a direct request fails) */
   getAiProxyUrl?(): string;
   /** v7.2.8+: native HTTPS POST for CORS-blocked AI providers. Returns JSON {"status","contentType","body"} or {"error"}. */
   aiFetch?(targetUrl: string, headersJson: string, body: string): string;

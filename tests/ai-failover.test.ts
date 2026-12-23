@@ -4,7 +4,7 @@ const ok = (provider: string, text: string) => new Response(JSON.stringify(provi
 const err = (status: number, msg = 'err') => new Response(JSON.stringify({ error: { message: msg } }), { status });
 const store = new Map<string, string>();
 function setSettings(s: object) { store.set(AI_STORAGE_KEY, JSON.stringify(s)); }
-const hostOf = (u: string) => u.includes('mistral.ai') ? 'mistral' : u.includes('cerebras') ? 'cerebras' : u.includes('sambanova') ? 'sambanova' : u.includes('googleapis') ? 'gemini' : u.includes('groq') ? 'groq' : u.includes('openrouter') ? 'openrouter' : u.includes('deepseek') ? 'deepseek' : u.includes('x.ai') ? 'xai' : 'local';
+const hostOf = (u: string) => u.includes('mistral.ai') ? 'mistral' : u.includes('cerebras') ? 'cerebras' : u.includes('googleapis') ? 'gemini' : u.includes('groq') ? 'groq' : u.includes('openrouter') ? 'openrouter' : u.includes('deepseek') ? 'deepseek' : u.includes('x.ai') ? 'xai' : 'local';
 let calls: { p: string; model?: string; hasImg: boolean }[] = [];
 function mockFetch(plan: Record<string, () => Response | Promise<Response>>) {
   calls = [];
@@ -60,16 +60,16 @@ describe('AI provider failover', () => {
     expect(calls.length).toBe(1);
   });
   it('new free providers: registered, endpoints, order', async () => {
-    const ep = { mistral: 'https://api.mistral.ai/v1/chat/completions', cerebras: 'https://api.cerebras.ai/v1/chat/completions', sambanova: 'https://api.sambanova.ai/v1/chat/completions' } as const;
+    const ep = { mistral: 'https://api.mistral.ai/v1/chat/completions', cerebras: 'https://api.cerebras.ai/v1/chat/completions' } as const;
     for (const [p, url] of Object.entries(ep)) {
       const r = buildAiRequest(p as keyof typeof ep, 'k', '', msgs);
       expect(r.url).toBe(url);
       expect(JSON.parse(r.init.body as string).model).toBe(AI_PROVIDERS[p as keyof typeof ep].defaultModel);
     }
-    expect(AI_FAILOVER_ORDER).toEqual(['gemini', 'groq', 'openrouter', 'sambanova', 'mistral', 'cerebras', 'deepseek', 'xai']);
-    setSettings({ provider: 'groq', model: '', apiKeys: { groq: 'q', mistral: 'm', cerebras: 'c', sambanova: 's', deepseek: 'd' } });
-    mockFetch({ groq: () => err(429), mistral: () => err(429), cerebras: () => err(503), sambanova: () => ok('sambanova', 'SN'), deepseek: () => ok('deepseek', 'X') });
-    expect(await callAi('groq', 'q', '', msgs)).toBe('SN');
-    expect(calls.map(c => c.p + ':' + c.model)).toEqual(['groq:openai/gpt-oss-20b', 'sambanova:gpt-oss-120b']);
+    expect(AI_FAILOVER_ORDER).toEqual(['gemini', 'groq', 'openrouter', 'mistral', 'cerebras', 'deepseek', 'xai']);
+    setSettings({ provider: 'groq', model: '', apiKeys: { groq: 'q', mistral: 'm', cerebras: 'c', deepseek: 'd' } });
+    mockFetch({ groq: () => err(429), mistral: () => err(429), cerebras: () => err(503), deepseek: () => ok('deepseek', 'DS') });
+    expect(await callAi('groq', 'q', '', msgs)).toBe('DS');
+    expect(calls.map(c => c.p + ':' + c.model)).toEqual(['groq:openai/gpt-oss-20b', 'mistral:mistral-small-latest', 'cerebras:llama-3.3-70b', 'deepseek:deepseek-chat']);
   });
 });
