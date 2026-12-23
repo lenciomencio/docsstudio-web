@@ -10,7 +10,7 @@ import { t71 } from '../i18n71';
 
 import { isPrivateHost } from '../utils/wifiPairing';
 
-export type AiProviderId = 'gemini' | 'groq' | 'xai' | 'openrouter' | 'deepseek' | 'mistral' | 'cerebras' | 'github' | 'sambanova' | 'local';
+export type AiProviderId = 'gemini' | 'groq' | 'xai' | 'openrouter' | 'deepseek' | 'mistral' | 'cerebras' | 'sambanova' | 'local';
 
 export interface AiProviderInfo {
   id: AiProviderId;
@@ -48,7 +48,6 @@ export const AI_PROVIDERS: Record<AiProviderId, AiProviderInfo> = {
   },
   mistral: { id: 'mistral', name: 'Mistral (besplatni tier)', badge: 'Mistral', defaultModel: 'mistral-small-latest', keyPlaceholder: '...', helpUrl: 'https://console.mistral.ai/api-keys/' },
   cerebras: { id: 'cerebras', name: 'Cerebras (besplatni tier)', badge: 'Cerebras', defaultModel: 'llama-3.3-70b', keyPlaceholder: 'csk-...', helpUrl: 'https://cloud.cerebras.ai/' },
-  github: { id: 'github', name: 'GitHub Models (besplatni tier)', badge: 'GitHub', defaultModel: 'openai/gpt-4.1-mini', keyPlaceholder: 'github_pat_...', helpUrl: 'https://github.com/settings/tokens' },
   sambanova: { id: 'sambanova', name: 'SambaNova (besplatni tier)', badge: 'SambaNova', defaultModel: 'Meta-Llama-3.3-70B-Instruct', keyPlaceholder: '...', helpUrl: 'https://cloud.sambanova.ai/apis' },
   deepseek: {
     id: 'deepseek',
@@ -78,7 +77,7 @@ export const AI_PROVIDERS: Record<AiProviderId, AiProviderInfo> = {
 };
 
 /** Order of the provider lists: Gemini, the other free tiers, paid-only APIs, the local server last. */
-export const AI_PROVIDER_ORDER: readonly AiProviderId[] = ['gemini', 'groq', 'openrouter', 'github', 'sambanova', 'mistral', 'cerebras', 'deepseek', 'xai', 'local'];
+export const AI_PROVIDER_ORDER: readonly AiProviderId[] = ['gemini', 'groq', 'openrouter', 'sambanova', 'mistral', 'cerebras', 'deepseek', 'xai', 'local'];
 
 /** Models a service has switched off. A saved copy of one of these falls back to the current default. */
 const RETIRED_MODELS: Partial<Record<AiProviderId, readonly string[]>> = { groq: ['llama-3.3-70b-versatile'] };
@@ -145,15 +144,6 @@ export function loadAiSettings(storage: Pick<Storage, 'getItem'> | undefined = t
     const raw = storage.getItem(AI_STORAGE_KEY);
     if (!raw) return fallback;
     const parsed = JSON.parse(raw);
-    const provider: AiProviderId = parsed?.provider in AI_PROVIDERS ? parsed.provider : 'gemini';
-    const models: Partial<Record<AiProviderId, string>> = {};
-    // settings from before 7.2.5 hold one model only; it belongs to the provider selected then
-    const saved = parsed?.models && typeof parsed.models === 'object' ? parsed.models : { [provider]: parsed?.model };
-    for (const id of Object.keys(AI_PROVIDERS) as AiProviderId[]) {
-      const m = typeof saved[id] === 'string' ? saved[id].trim() : '';
-      if (m && m !== AI_PROVIDERS[id].defaultModel && !RETIRED_MODELS[id]?.includes(m)) models[id] = m;
-    }
-    const model = modelFor({ models }, provider);
     const apiKeys: Partial<Record<AiProviderId, string>> = {};
     if (parsed?.apiKeys && typeof parsed.apiKeys === 'object') {
       for (const id of Object.keys(AI_PROVIDERS) as AiProviderId[]) {
@@ -162,6 +152,17 @@ export function loadAiSettings(storage: Pick<Storage, 'getItem'> | undefined = t
         }
       }
     }
+    const provider: AiProviderId = parsed?.provider in AI_PROVIDERS
+      ? parsed.provider
+      : (AI_PROVIDER_ORDER.find(id => id !== 'local' && !!apiKeys[id]) ?? 'gemini');
+    const models: Partial<Record<AiProviderId, string>> = {};
+    // settings from before 7.2.5 hold one model only; it belongs to the provider selected then
+    const saved = parsed?.models && typeof parsed.models === 'object' ? parsed.models : (parsed?.provider in AI_PROVIDERS ? { [provider]: parsed?.model } : {});
+    for (const id of Object.keys(AI_PROVIDERS) as AiProviderId[]) {
+      const m = typeof saved[id] === 'string' ? saved[id].trim() : '';
+      if (m && m !== AI_PROVIDERS[id].defaultModel && !RETIRED_MODELS[id]?.includes(m)) models[id] = m;
+    }
+    const model = modelFor({ models }, provider);
     return { provider, model, models, apiKeys, ...(typeof parsed?.localUrl === 'string' ? { localUrl: parsed.localUrl } : {}) };
   } catch {
     return fallback;
@@ -214,7 +215,6 @@ export function modelSeesImages(provider: AiProviderId, model: string): boolean 
   }
   if (provider === 'mistral') return /pixtral|mistral-(?:small|medium)-(?:latest|2[5-9])/.test(m);
   if (provider === 'cerebras') return /vision|-vl\b|scout|maverick|llama-?4/.test(m);
-  if (provider === 'github') return /gpt-4o|gpt-4\.1|gpt-5|vision|llama-?4|phi-4-multimodal|-vl\b/.test(m);
   if (provider === 'sambanova') return /vision|-vl\b|scout|maverick|llama-?4/.test(m);
   if (provider === 'xai') return /vision|grok-(?:[4-9]|\d{2})/.test(m);
   return /vision|llava|llama-?4|-vl\b|vl:|scout|maverick|gemma-?3|minicpm-v|moondream/.test(m);
@@ -271,7 +271,6 @@ export function buildAiRequest(
     : provider === 'deepseek' ? 'https://api.deepseek.com/chat/completions'
     : provider === 'mistral' ? 'https://api.mistral.ai/v1/chat/completions'
     : provider === 'cerebras' ? 'https://api.cerebras.ai/v1/chat/completions'
-    : provider === 'github' ? 'https://models.github.ai/inference/chat/completions'
     : provider === 'sambanova' ? 'https://api.sambanova.ai/v1/chat/completions'
     : 'https://api.x.ai/v1/chat/completions';
 
@@ -333,7 +332,7 @@ export function parseAiResponse(provider: AiProviderId, json: any): string {
 }
 
 /** Cloud failover order: free-friendly tiers first. Never contains 'local'. */
-export const AI_FAILOVER_ORDER: AiProviderId[] = ['gemini', 'groq', 'openrouter', 'github', 'sambanova', 'mistral', 'cerebras', 'deepseek', 'xai'];
+export const AI_FAILOVER_ORDER: AiProviderId[] = ['gemini', 'groq', 'openrouter', 'sambanova', 'mistral', 'cerebras', 'deepseek', 'xai'];
 
 const QUOTA_RE = /quota|rate.?limit|too many requests|credit|balance|exhaust|insufficient|billing|limit reached/i;
 
@@ -358,7 +357,7 @@ export function isFailoverError(e: unknown): boolean {
 }
 
 /** Providers that block direct browser/WebView CORS requests and must use the native Android proxy when available. */
-const ANDROID_PROXY_PROVIDERS: ReadonlySet<AiProviderId> = new Set(['github', 'sambanova']);
+const ANDROID_PROXY_PROVIDERS: ReadonlySet<AiProviderId> = new Set(['sambanova']);
 
 function toAndroidProxyRequest(req: BuiltRequest, proxyUrl: string): BuiltRequest {
   const headers: Record<string, string> = {

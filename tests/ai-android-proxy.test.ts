@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { callAi, AI_PROVIDERS, AI_PROVIDER_ORDER, AI_FAILOVER_ORDER, AI_STORAGE_KEY } from '../src/ai/ai';
+import { callAi, loadAiSettings, AI_PROVIDERS, AI_PROVIDER_ORDER, AI_FAILOVER_ORDER, AI_STORAGE_KEY } from '../src/ai/ai';
 
 const okChoice = (text: string) =>
   new Response(JSON.stringify({ choices: [{ message: { content: text } }] }), { status: 200 });
@@ -22,19 +22,44 @@ describe('Android native AI CORS proxy & provider ordering', () => {
     vi.unstubAllGlobals();
   });
 
-  it('places free no-card providers first and keeps groq default model openai/gpt-oss-20b', () => {
+  it('places free no-card providers first without retired github and keeps groq default model openai/gpt-oss-20b', () => {
     expect(AI_PROVIDER_ORDER).toEqual([
-      'gemini', 'groq', 'openrouter', 'github', 'sambanova',
+      'gemini', 'groq', 'openrouter', 'sambanova',
       'mistral', 'cerebras', 'deepseek', 'xai', 'local',
     ]);
     expect(AI_FAILOVER_ORDER).toEqual([
-      'gemini', 'groq', 'openrouter', 'github', 'sambanova',
+      'gemini', 'groq', 'openrouter', 'sambanova',
       'mistral', 'cerebras', 'deepseek', 'xai',
     ]);
+    expect('github' in AI_PROVIDERS).toBe(false);
     expect(AI_PROVIDERS.groq.defaultModel).toBe('openai/gpt-oss-20b');
   });
 
-  it('routes GitHub Models and SambaNova through Android native proxy when available', async () => {
+  it('gracefully migrates saved localStorage settings that still have retired provider github', () => {
+    store.set(AI_STORAGE_KEY, JSON.stringify({
+      provider: 'github',
+      model: 'openai/gpt-4.1-mini',
+      models: { github: 'openai/gpt-4.1-mini', groq: 'openai/gpt-oss-20b' },
+      apiKeys: { github: 'github_pat_old', groq: 'gsk_live' },
+    }));
+    const migrated = loadAiSettings();
+    expect(migrated.provider).toBe('groq');
+    expect(migrated.model).toBe(AI_PROVIDERS.groq.defaultModel);
+    expect((migrated.apiKeys as Record<string, string>).github).toBeUndefined();
+    expect(migrated.apiKeys.groq).toBe('gsk_live');
+
+    store.set(AI_STORAGE_KEY, JSON.stringify({
+      provider: 'github',
+      model: 'openai/gpt-4.1-mini',
+      apiKeys: { github: 'github_pat_only' },
+    }));
+    const fallback = loadAiSettings();
+    expect(fallback.provider).toBe('gemini');
+    expect(fallback.model).toBe(AI_PROVIDERS.gemini.defaultModel);
+    expect(Object.keys(fallback.apiKeys)).toEqual([]);
+  });
+
+  it('routes SambaNova through Android native proxy when available', async () => {
     const proxyUrl = 'http://127.0.0.1:43210/ai-proxy';
     vi.stubGlobal('window', { DocsAndroid: { getAiProxyUrl: () => proxyUrl } });
 
@@ -44,17 +69,11 @@ describe('Android native AI CORS proxy & provider ordering', () => {
       return okChoice('Radi kroz Android proxy!');
     }));
 
-    const gh = await callAi('github', 'github_pat_abc', '', msgs, undefined, { noFailover: true });
-    expect(gh).toBe('Radi kroz Android proxy!');
-    expect(seen[0].url).toBe(proxyUrl);
-    expect(seen[0].headers['X-Target-Url']).toBe('https://models.github.ai/inference/chat/completions');
-    expect(seen[0].headers['Authorization']).toBe('Bearer github_pat_abc');
-
     const sn = await callAi('sambanova', 'sn_key_123', '', msgs, undefined, { noFailover: true });
     expect(sn).toBe('Radi kroz Android proxy!');
-    expect(seen[1].url).toBe(proxyUrl);
-    expect(seen[1].headers['X-Target-Url']).toBe('https://api.sambanova.ai/v1/chat/completions');
-    expect(seen[1].headers['Authorization']).toBe('Bearer sn_key_123');
+    expect(seen[0].url).toBe(proxyUrl);
+    expect(seen[0].headers['X-Target-Url']).toBe('https://api.sambanova.ai/v1/chat/completions');
+    expect(seen[0].headers['Authorization']).toBe('Bearer sn_key_123');
   });
 
   it('falls back to Android proxy when another cloud provider hits Failed to fetch', async () => {
@@ -74,26 +93,23 @@ describe('Android native AI CORS proxy & provider ordering', () => {
     expect(urls).toEqual(['https://api.groq.com/openai/v1/chat/completions', proxyUrl]);
   });
 
-  it('shows clear Serbian CORS error in web browser when GitHub Models or SambaNova fails to fetch', async () => {
+  it('shows clear Serbian CORS error in web browser when SambaNova fails to fetch', async () => {
     vi.stubGlobal('window', {});
     vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('Failed to fetch'); }));
-
-    await expect(callAi('github', 'github_pat_abc', '', msgs, undefined, { noFailover: true }))
-      .rejects.toThrow(/GitHub Models blokira direktne zahtjeve iz web browsera \(CORS\)\. Koristi ga u DocsStudio Android aplikaciji\./);
 
     await expect(callAi('sambanova', 'sn_key', '', msgs, undefined, { noFailover: true }))
       .rejects.toThrow(/SambaNova blokira direktne zahtjeve iz web browsera \(CORS\)\. Koristi ga u DocsStudio Android aplikaciji\./);
   });
 
-  it('fails over in browser from CORS-blocked GitHub Models to another saved key', async () => {
+  it('fails over in browser from CORS-blocked SambaNova to another saved key', async () => {
     vi.stubGlobal('window', {});
-    store.set(AI_STORAGE_KEY, JSON.stringify({ provider: 'github', model: '', apiKeys: { github: 'gh', groq: 'gq' } }));
+    store.set(AI_STORAGE_KEY, JSON.stringify({ provider: 'sambanova', model: '', apiKeys: { sambanova: 'sn', groq: 'gq' } }));
     vi.stubGlobal('fetch', vi.fn(async (url: string) => {
-      if (url.includes('models.github.ai')) throw new TypeError('Failed to fetch');
+      if (url.includes('sambanova.ai')) throw new TypeError('Failed to fetch');
       return okChoice('Groq preuzeo');
     }));
 
-    const r = await callAi('github', 'gh', '', msgs);
+    const r = await callAi('sambanova', 'sn', '', msgs);
     expect(r).toBe('Groq preuzeo');
   });
 });
