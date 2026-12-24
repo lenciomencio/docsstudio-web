@@ -6,6 +6,7 @@ import fontkit from '@pdf-lib/fontkit';
 import { openPdf } from './pdftext';
 import { hasRTL, embedRtlFont, drawRtlText, rtlWidth, type RtlFont } from './rtltext';
 import type { PdfFonts } from './docmodel';
+import { stripPageText, type StripBox } from './pdfStrip';
 
 export const MIN_FONT_PT = 6;
 export interface TLine { u: number; v: number; w: number; text: string }
@@ -194,6 +195,8 @@ export async function translatePdfLayout(input: Uint8Array, o: { translate: Tran
   let reg: PDFFont | undefined, boldF: PDFFont | undefined, rtl: RtlFont | undefined;
   const overflow: Overflow[] = [];
   let translated = 0;
+  // every block is measured first, so all original glyphs of a page are removed in one pass before drawing
+  const jobs: { b: TBlock; paint: (covered: boolean[]) => Promise<void> }[] = [];
   for (const b of todo) {
     const tr = map.get(b.text);
     if (!tr || tr === b.text) continue;
@@ -213,6 +216,9 @@ export async function translatePdfLayout(input: Uint8Array, o: { translate: Tran
     let right = Math.max(u1, ...peers.map(p => Math.max(...p.lines.map(l => l.u + l.w))));
     for (const p of peers) for (const l of p.lines) if (l.u >= u1 - 0.5 && l.v <= top + b.size && l.v >= bot - b.size) right = Math.min(right, l.u - b.size * 0.4);
     right = Math.max(right, u1);
+    // pictures are not in the text layer: stay as wide as the column (blocks starting at the same left edge)
+    const column = peers.filter(p => Math.abs(p.lines[0].u - u0) < b.size * 0.6);
+    if (column.length) right = Math.min(right, Math.max(u1, ...column.flatMap(p => p.lines.map(l => l.u + l.w))));
     // room below ends at the next block underneath; one extra line at most
     let floor = bot - b.size * LEAD;
     for (const p of peers) for (const l of p.lines) if (l.v < bot - 1 && l.u < right && l.u + l.w > u0) floor = Math.max(floor, l.v + p.size * 1.05);
@@ -220,12 +226,14 @@ export async function translatePdfLayout(input: Uint8Array, o: { translate: Tran
     const fit = fitText(tr, right - u0, b.size + (top - bot), b.size, m, Math.max(MIN_FONT_PT, b.size * 0.8)) ?? fitText(tr, right - u0, height, b.size, m);
     if (!fit) { overflow.push({ page: b.page, original: b.text, translated: tr }); continue; } // the original text stays visible
 
+    jobs.push({ b, paint: async gone => {
     const th = (b.angle * Math.PI) / 180, c = Math.cos(th), s = Math.sin(th);
     const at = (u: number, v: number): [number, number] => [u * c - v * s, u * s + v * c];
     const pad = 0.6;
     const first = b.lines[0];
     const bg = (await o.sampleBg?.(b.page, [at(first.u, first.v - b.size * 0.2), at(first.u + first.w, first.v + b.size * 0.8)]).catch(() => null)) ?? [1, 1, 1];
-    for (const l of b.lines) {
+    for (const [i, l] of b.lines.entries()) {
+      if (gone[i]) continue; // glyphs removed: nothing to cover, the page background stays untouched
       const [x, y] = at(l.u - pad, l.v - b.size * 0.24);
       page.drawRectangle({ x, y, width: l.w + 2 * pad, height: b.size * 1.08, rotate: degrees(b.angle), color: rgb(bg[0], bg[1], bg[2]) });
     }
@@ -238,6 +246,14 @@ export async function translatePdfLayout(input: Uint8Array, o: { translate: Tran
       else page.drawText(ln, { x, y, size: fit.size, font: font!, color, rotate: degrees(b.angle) });
     });
     translated++;
+    } });
+  }
+  for (const n of new Set(jobs.map(j => j.b.page))) {
+    const onPage = jobs.filter(j => j.b.page === n);
+    const boxes: StripBox[] = onPage.flatMap(j => j.b.lines.map(l => ({ angle: j.b.angle, u0: l.u, u1: l.u + l.w, v: l.v, size: j.b.size })));
+    const removed = stripPageText(doc, n - 1, boxes);
+    let at = 0;
+    for (const j of onPage) await j.paint(j.b.lines.map(() => removed[at++] > 0));
   }
   let bytes = await doc.save();
   const bilingualIndices = o.pages && o.pages.length ? [...new Set(o.pages.map(n => Math.round(n) - 1).filter(i => i >= 0 && i < pages))].sort((a, b) => a - b) : undefined;
