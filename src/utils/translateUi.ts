@@ -21,9 +21,24 @@ export function makeBgSampler(doc: any): BgSampler {
     const x0 = Math.min(p[0][0], p[1][0]) - 1, x1 = Math.max(p[0][0], p[1][0]) + 1, y0 = Math.min(p[0][1], p[1][1]), y1 = Math.max(p[0][1], p[1][1]);
     const g = cur.c.getContext('2d', { willReadFrequently: true })!;
     const px: number[][] = [];
-    for (let i = 0; i <= 8; i++) for (const y of [y0, y1]) px.push([...g.getImageData(Math.max(0, Math.min(cur.c.width - 1, Math.round(x0 + ((x1 - x0) * i) / 8))), Math.max(0, Math.min(cur.c.height - 1, Math.round(y))), 1, 1).data]);
-    const med = (k: number) => px.map(a => a[k]).sort((a, b) => a - b)[px.length >> 1] / 255;
-    return [med(0), med(1), med(2)];
+    const xa = Math.max(0, Math.min(cur.c.width - 1, Math.round(x0))), xb = Math.max(0, Math.min(cur.c.width - 1, Math.round(x1)));
+    const ya = Math.max(0, Math.min(cur.c.height - 1, Math.round(Math.min(y0, y1)))), yb = Math.max(0, Math.min(cur.c.height - 1, Math.round(Math.max(y0, y1))));
+    for (let y = ya; y <= yb; y += Math.max(1, Math.round((yb - ya) / 4) || 1)) {
+      for (let x = xa; x <= xb; x += Math.max(1, Math.round((xb - xa) / 8) || 1)) px.push([...g.getImageData(x, y, 1, 1).data]);
+    }
+    // Glyph pixels are a minority if the window includes paper. The dominant bucket is the background.
+    const buckets = new Map<string, number[][]>();
+    for (const p of px) {
+      const key = p.slice(0, 3).map(c => Math.round(c / 16)).join(',');
+      const list = buckets.get(key) ?? [];
+      list.push(p);
+      buckets.set(key, list);
+    }
+    let best: number[][] = [];
+    for (const list of buckets.values()) if (list.length > best.length) best = list;
+    if (!best.length) best = px;
+    const avg = (k: number) => best.reduce((s, p) => s + p[k], 0) / best.length / 255;
+    return [avg(0), avg(1), avg(2)];
   };
 }
 
