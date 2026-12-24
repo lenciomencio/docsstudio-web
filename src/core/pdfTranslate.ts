@@ -252,10 +252,7 @@ export function fitText(text: string, width: number, height: number, size: numbe
   }
 }
 
-const sameBg = (a: [number, number, number], b: [number, number, number]) =>
-  Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1]) + Math.abs(a[2] - b[2]) < 0.12;
-
-/** Split a cover strip wherever the sampled paper colour changes, so a box colour is not painted onto the margin. */
+/** Split a cover strip wherever the paper behind the glyphs changes, so a box colour is not painted onto the margin. */
 async function coverRuns(
   sampleBg: BgSampler | undefined,
   page: number,
@@ -267,30 +264,52 @@ async function coverRuns(
   fallback: [number, number, number],
 ): Promise<{ u: number; w: number; color: [number, number, number] }[]> {
   if (!sampleBg || right - left < 1) return [{ u: left, w: Math.max(0, right - left), color: fallback }];
-  const step = 3;
-  // Sample the paper just above and below the glyphs. A slice through the letters picks up white or grey ink.
-  const sample = async (u: number) => {
-    const half = Math.max(7, size * 0.45);
-    const above = await sampleBg(page, [at(u - half, v + size * 1.08), at(u + half, v + size * 1.28)]).catch(() => null);
-    const below = await sampleBg(page, [at(u - half, v - size * 0.62), at(u + half, v - size * 0.40)]).catch(() => null);
-    if (above && below && sameBg(above, below)) return above;
-    if (above && sameBg(above, fallback)) return above;
-    if (below && sameBg(below, fallback)) return below;
-    return above ?? below ?? fallback;
+  // Stay inside the line. A thin coloured bar can have white paper immediately above and below it.
+  const y0 = v + size * 0.12, y1 = v + size * 0.62;
+  const probe = async (u: number) =>
+    (await sampleBg(page, [at(u - 0.4, y0), at(u + 0.4, y1)]).catch(() => null)) ?? fallback;
+  const probes: { u: number; c: [number, number, number] }[] = [];
+  for (let u = left; u < right; u += 1) probes.push({ u, c: await probe(u) });
+  probes.push({ u: right, c: await probe(right) });
+
+  const dist = (a: [number, number, number], b: [number, number, number]) =>
+    Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1]) + Math.abs(a[2] - b[2]);
+  const look = Math.max(14, Math.round(size * 1.5));
+  // A gradient can drift while a letter is under the probe, so the gap after the letter
+  // is allowed to differ a little from the gap before it. A real edge, such as a note box onto white, differs more.
+  const returnsTo = (from: number, color: [number, number, number]) => {
+    const end = Math.min(probes.length, from + look);
+    for (let i = from; i < end; i++) if (dist(probes[i].c, color) < 0.30) return true;
+    return false;
   };
+
+  // Track the paper in the gaps. A letter is a sudden jump; the gap colour returns after it.
+  // A gradient drifts slowly, so the cover follows it instead of treating the drift as a new colour.
   const runs: { u: number; w: number; color: [number, number, number] }[] = [];
   let start = left;
-  let color = await sample(left);
-  for (let u = left + step; u < right; u += step) {
-    const next = await sample(u);
-    if (!sameBg(next, color)) {
-      runs.push({ u: start, w: u - start, color });
-      start = u;
-      color = next;
+  let paper = probes[0].c;
+  let runColor = paper;
+  for (let i = 1; i < probes.length; i++) {
+    const c = probes[i].c;
+    if (dist(c, paper) < 0.30) {
+      paper = c;
+    } else if (returnsTo(i + 1, paper)) {
+      continue; // letter stroke; keep the paper colour from the gap before it
+    } else {
+      runs.push({ u: start, w: probes[i].u - start, color: runColor });
+      start = probes[i].u;
+      paper = c;
+      runColor = c;
+      continue;
+    }
+    if (dist(paper, runColor) > 0.08) {
+      runs.push({ u: start, w: probes[i].u - start, color: runColor });
+      start = probes[i].u;
+      runColor = paper;
     }
   }
-  runs.push({ u: start, w: right - start, color });
-  return runs;
+  runs.push({ u: start, w: right - start, color: runColor });
+  return runs.filter(r => r.w > 0.2);
 }
 
 export async function translatePdfLayout(input: Uint8Array, o: { translate: Translator; fonts: PdfFonts; mode?: 'overlay' | 'bilingual'; sampleBg?: BgSampler; onProgress?: (done: number, total: number) => void; annexTitle?: string; pages?: number[] }): Promise<TranslateResult> {
@@ -369,7 +388,7 @@ export async function translatePdfLayout(input: Uint8Array, o: { translate: Tran
     const at = (u: number, v: number): [number, number] => [u * c - v * s, u * s + v * c];
     const pad = 0.6;
     const first = b.lines[0];
-    const bg = (await o.sampleBg?.(b.page, [at(first.u, first.v + b.size * 1.08), at(first.u + Math.max(12, Math.min(first.w, 24)), first.v + b.size * 1.28)]).catch(() => null)) ?? [1, 1, 1];
+    const bg = (await o.sampleBg?.(b.page, [at(first.u - 1.1, first.v + b.size * 0.18), at(first.u - 0.3, first.v + b.size * 0.55)]).catch(() => null)) ?? [1, 1, 1];
     for (const l of b.lines) {
       const left = l.u - pad, right = l.u + l.w + pad;
       const runs = await coverRuns(o.sampleBg, b.page, left, right, l.v, b.size, at, bg);

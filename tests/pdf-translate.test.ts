@@ -240,7 +240,7 @@ describe('overlay translation removes the source language', () => {
     expect(covers.length).toBeGreaterThan(0);
     for (const m of covers) {
       const x = Number(m[1]), w = Number(m[3]);
-      expect(x + w).toBeLessThanOrEqual(182);
+      expect(x + w).toBeLessThanOrEqual(181);
     }
     const text = (await pdfPagesText(r.bytes))[0].text;
     expect(text).toContain('Napomena koja ostaje unutar okvira');
@@ -259,9 +259,10 @@ describe('overlay translation removes the source language', () => {
       translate: async texts => texts.map(() => 'TNC 426 prevod naslova'),
       sampleBg: async (_page, corners) => {
         const y0 = Math.min(corners[0][1], corners[1][1]), y1 = Math.max(corners[0][1], corners[1][1]);
-        const x0 = Math.min(corners[0][0], corners[1][0]), x1 = Math.max(corners[0][0], corners[1][0]);
-        const hitsTitle = y1 > 298 && y0 < 324 && x1 > 78 && x0 < 210;
-        return hitsTitle ? [1, 1, 1] : green;
+        const x = (corners[0][0] + corners[1][0]) / 2;
+        const inLine = y1 > 298 && y0 < 324;
+        const onLetter = inLine && x > 80 && x < 200 && Math.floor(x) % 4 < 2;
+        return onLetter ? [1, 1, 1] : green;
       },
     });
     const stream = await pageStream(r.bytes);
@@ -284,8 +285,9 @@ describe('overlay translation removes the source language', () => {
       translate: async texts => texts.map(() => 'Vanjski pristup'),
       sampleBg: async (_page, corners) => {
         const y0 = Math.min(corners[0][1], corners[1][1]), y1 = Math.max(corners[0][1], corners[1][1]);
-        const hitsInk = y1 > 198 && y0 < 211;
-        return hitsInk ? [0.45, 0.45, 0.45] : [1, 1, 1];
+        const x = (corners[0][0] + corners[1][0]) / 2;
+        const onLetter = y1 > 198 && y0 < 211 && x > 40 && x < 150 && Math.floor(x) % 4 < 2;
+        return onLetter ? [0.45, 0.45, 0.45] : [1, 1, 1];
       },
     });
     const stream = await pageStream(r.bytes);
@@ -294,6 +296,57 @@ describe('overlay translation removes the source language', () => {
     expect(text).toContain('Vanjski pristup');
     expect(text).not.toContain('Externer Zugriff');
     expect(text).not.toContain('Spoljni pristup');
+  });
+
+  it('covers a thin coloured header bar with the bar colour, not the white paper above it', async () => {
+    const d = await PDFDocument.create();
+    const page = d.addPage([400, 300]);
+    const font = await d.embedFont(StandardFonts.Helvetica);
+    page.drawRectangle({ x: 40, y: 180, width: 220, height: 13, color: rgb(0.602, 0.902, 0) });
+    page.drawText('TNC-Typ', { x: 48, y: 183, size: 9, font });
+    const green: [number, number, number] = [0.602, 0.902, 0];
+    const r = await translatePdfLayout(await d.save(), {
+      fonts: testFonts(),
+      translate: async texts => texts.map(() => 'TNC-tip'),
+      sampleBg: async (_page, corners) => {
+        const y0 = Math.min(corners[0][1], corners[1][1]), y1 = Math.max(corners[0][1], corners[1][1]);
+        const x = (corners[0][0] + corners[1][0]) / 2;
+        const insideBar = y0 >= 180 && y1 <= 193;
+        if (!insideBar) return [1, 1, 1];
+        const onLetter = x > 48 && x < 90 && Math.floor(x) % 3 === 0;
+        return onLetter ? [0, 0, 0] : green;
+      },
+    });
+    const stream = await pageStream(r.bytes);
+    expect(stream).toMatch(/0\.60\d* 0\.90\d* 0(?:\.0+)? rg[\s\S]{0,120}?1 0 0 1 47\./);
+    expect(stream).not.toMatch(/1 1 1 rg[\s\S]{0,120}?1 0 0 1 47\./);
+    const text = (await pdfPagesText(r.bytes))[0].text;
+    expect(text).toContain('TNC-tip');
+    expect(text).not.toContain('TNC-Typ');
+  });
+
+  it('does not paint letter ink over a gradient behind the text', async () => {
+    const d = await PDFDocument.create();
+    const page = d.addPage([400, 300]);
+    const font = await d.embedFont(StandardFonts.HelveticaBold);
+    page.drawText('Einfuehrung', { x: 48, y: 180, size: 12, font });
+    const r = await translatePdfLayout(await d.save(), {
+      fonts: testFonts(),
+      translate: async texts => texts.map(() => 'Uvod'),
+      sampleBg: async (_page, corners) => {
+        const x = (corners[0][0] + corners[1][0]) / 2;
+        const y0 = Math.min(corners[0][1], corners[1][1]), y1 = Math.max(corners[0][1], corners[1][1]);
+        const onLetter = y1 > 180 && y0 < 192 && x > 48 && x < 130 && Math.floor(x) % 8 < 5;
+        if (onLetter) return [0, 0, 0];
+        const t = Math.max(0, Math.min(1, (x - 48) / 40));
+        return [0.81 + 0.18 * t, 0.91 + 0.08 * t, 0.71 + 0.28 * t];
+      },
+    });
+    const stream = await pageStream(r.bytes);
+    expect(stream).not.toMatch(/0 0 0 rg[\s\S]{0,80}?1 0 0 1 47\./);
+    const text = (await pdfPagesText(r.bytes))[0].text;
+    expect(text).toContain('Uvod');
+    expect(text).not.toContain('Einfuehrung');
   });
 
   it('asks for Serbian ijekavian Latin and rejects ekavian and Croatian-only wording', () => {
