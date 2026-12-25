@@ -10,7 +10,7 @@ import { stripPageText, type StripBox } from './pdfStrip';
 
 export const MIN_FONT_PT = 6;
 export interface TLine { u: number; v: number; w: number; text: string }
-export interface TBlock { page: number; angle: number; size: number; bold: boolean; lines: TLine[]; text: string }
+export interface TBlock { page: number; angle: number; size: number; bold: boolean; lines: TLine[]; text: string; buried?: StripBox[] }
 export interface Overflow { page: number; original: string; translated: string }
 export interface TranslateResult { bytes: Uint8Array; pages: number; blocks: number; translated: number; overflow: Overflow[]; pagesWithoutText: number[] }
 /** Returns one translation per input text, in the same order. */
@@ -22,6 +22,32 @@ const translatable = (s: string) => {
   const letters = (s.match(/\p{L}/gu) ?? []).length;
   return letters >= 2 && !/^\s*(?:https?:\/\/|www\.)\S+\s*$|^\s*\S+@\S+\s*$|^\s*[A-Z]{2}\d{2}[\d\s]{10,}\s*$/.test(s);
 };
+
+type Item = { str: string; transform: number[]; width: number };
+const frame = (it: Item): StripBox => {
+  const [a, b, c, d, e, f] = it.transform, th = Math.atan2(b, a), cos = Math.cos(th), sin = Math.sin(th);
+  const u = e * cos + f * sin;
+  return { angle: Math.round((th * 1800) / Math.PI) / 10, u0: u, u1: u + it.width, v: -e * sin + f * cos, size: Math.hypot(c, d) || Math.hypot(a, b) || 1 };
+};
+
+/**
+ * A page that was translated before holds the old wording under the newer one. An item is buried when later
+ * items of a similar size cover more than a third of it; superscripts and footnote marks differ too much in size.
+ */
+export function splitBuried<T extends Item>(items: T[]): { visible: T[]; buried: StripBox[] } {
+  const f = items.map(frame), visible: T[] = [], buried: StripBox[] = [];
+  items.forEach((it, i) => {
+    const a = f[i];
+    let covered = 0;
+    if (it.str?.trim() && it.width > 0) for (let j = i + 1; j < items.length; j++) {
+      const b = f[j], ratio = b.size / a.size;
+      if (!items[j].str?.trim() || b.angle !== a.angle || ratio < 0.75 || ratio > 1.33 || Math.abs(b.v - a.v) > a.size * 0.6) continue;
+      covered += Math.max(0, Math.min(a.u1, b.u1) - Math.max(a.u0, b.u0));
+    }
+    if (covered > it.width * 0.35) buried.push(a); else visible.push(it);
+  });
+  return { visible, buried };
+}
 
 /** Groups the text items of one page into blocks. Coordinates are in a frame rotated with the text (u along, v up). */
 export function groupBlocks(items: { str: string; transform: number[]; width: number; bold?: boolean }[], page: number): TBlock[] {
@@ -134,7 +160,13 @@ export async function readBlocks(bytes: Uint8Array, pageNums?: number[]): Promis
         await page.getOperatorList();
         for (const it of tc.items) if (it.fontName && !bold.has(it.fontName) && page.commonObjs.has(it.fontName)) { const f = page.commonObjs.get(it.fontName); bold.set(it.fontName, !!f?.bold || /bold|black|heavy/i.test(f?.name ?? '')); }
       } catch { /* bold stays unknown */ }
-      const b = groupBlocks(tc.items.map((i: any) => ({ ...i, bold: bold.get(i.fontName) })), n);
+      const { visible, buried } = splitBuried(tc.items.map((i: any) => ({ ...i, bold: bold.get(i.fontName) })));
+      const b = groupBlocks(visible, n);
+      // an old layer goes away together with the block painted over it
+      for (const old of buried) {
+        const owner = b.find(k => k.angle === old.angle && k.lines.some(l => Math.abs(l.v - old.v) <= k.size * 0.8 && old.u0 < l.u + l.w && old.u1 > l.u));
+        if (owner) (owner.buried ??= []).push(old);
+      }
       if (!b.length) none.push(n);
       blocks.push(...b);
       page.cleanup();
@@ -251,7 +283,8 @@ export async function translatePdfLayout(input: Uint8Array, o: { translate: Tran
   for (const n of new Set(jobs.map(j => j.b.page))) {
     const onPage = jobs.filter(j => j.b.page === n);
     const boxes: StripBox[] = onPage.flatMap(j => j.b.lines.map(l => ({ angle: j.b.angle, u0: l.u, u1: l.u + l.w, v: l.v, size: j.b.size })));
-    const removed = stripPageText(doc, n - 1, boxes);
+    // old layers go after the visible lines, so the indices of the lines stay unchanged
+    const removed = stripPageText(doc, n - 1, [...boxes, ...onPage.flatMap(j => j.b.buried ?? [])]);
     let at = 0;
     for (const j of onPage) await j.paint(j.b.lines.map(() => removed[at++] > 0));
   }

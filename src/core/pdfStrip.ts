@@ -95,7 +95,7 @@ function readFont(dict: PDFDict): Font | null {
 const bytesOf = (s: PDFStream): Uint8Array => (s instanceof PDFRawStream ? decodePDFRawStream(s).decode() : (s as any).getUnencodedContents());
 const hex = (b: number[]) => '<' + b.map(x => x.toString(16).padStart(2, '0')).join('') + '>';
 
-interface State { ctm: M; font: Font | null; size: number; tc: number; tw: number; th: number; tl: number; rise: number }
+interface State { ctm: M; mode: number; font: Font | null; size: number; tc: number; tw: number; th: number; tl: number; rise: number }
 
 /**
  * Removes the glyphs that start inside one of the boxes. Returns per box the number of removed glyphs;
@@ -112,10 +112,10 @@ export function stripPageText(doc: PDFDocument, pageIndex: number, boxes: StripB
   const fonts = new Map<PDFDict, Font | null>();
 
   /** Returns the rewritten content, or null when nothing in it changed. */
-  function run(data: Uint8Array, res: PDFDict | undefined, ctm: M, depth: number): Uint8Array | null {
+  function run(data: Uint8Array, res: PDFDict | undefined, ctm: M, depth: number, mode = 0): Uint8Array | null {
     const lx = lexer(data);
     const edits: { s: number; e: number; text: string }[] = [];
-    let st: State = { ctm, font: null, size: 0, tc: 0, tw: 0, th: 1, tl: 0, rise: 0 };
+    let st: State = { ctm, mode, font: null, size: 0, tc: 0, tw: 0, th: 1, tl: 0, rise: 0 };
     const stack: State[] = [];
     let tm: M = I, lm: M = I, args: Tok[] = [];
     const n = (i: number) => { const a = args[args.length - i]; return a?.t === 'num' ? a.v : 0; };
@@ -142,7 +142,10 @@ export function stripPageText(doc: PDFDocument, pageIndex: number, boxes: StripB
           const trm = mul(mul([1, 0, 0, 1, 0, st.rise], tm), st.ctm);
           const w = f.width(code) * f.scale * st.size + st.tc + (f.bytes === 1 && code === 32 ? st.tw : 0);
           const box = hit(trm[4], trm[5]);
-          if (box >= 0) { removed[box]++; changed = true; flushKeep(); gap -= (w * 1000) / st.size; }
+          if (box >= 0) {
+            // invisible text (OCR over a scan): the words the reader sees are in the picture, so it still needs a cover
+            if (st.mode === 3 || st.mode === 7) dirty.add(box);
+            removed[box]++; changed = true; flushKeep(); gap -= (w * 1000) / st.size; }
           else { flushGap(); keep.push(...raw); }
           advance(w * st.th);
         }
@@ -160,6 +163,7 @@ export function stripPageText(doc: PDFDocument, pageIndex: number, boxes: StripB
         case 'cm': st.ctm = mul([n(6), n(5), n(4), n(3), n(2), n(1)], st.ctm); break;
         case 'BT': tm = lm = I; break;
         case 'Tc': st.tc = n(1); break;
+        case 'Tr': st.mode = n(1); break;
         case 'Tw': st.tw = n(1); break;
         case 'Tz': st.th = n(1) / 100; break;
         case 'TL': st.tl = n(1); break;
@@ -187,7 +191,7 @@ export function stripPageText(doc: PDFDocument, pageIndex: number, boxes: StripB
         case 'Do': {
           const a = args[args.length - 1];
           const xo = res?.lookup(PDFName.of('XObject'));
-          if (depth < 6 && a?.t === 'name' && xo instanceof PDFDict) form(xo, a.v, res!, st.ctm, depth);
+          if (depth < 6 && a?.t === 'name' && xo instanceof PDFDict) form(xo, a.v, res!, st.ctm, depth, st.mode);
           break;
         }
       }
@@ -202,7 +206,7 @@ export function stripPageText(doc: PDFDocument, pageIndex: number, boxes: StripB
   }
 
   /** Text inside a form XObject: the page gets its own rewritten copy, other users of the form keep theirs. */
-  function form(xo: PDFDict, name: string, res: PDFDict, ctm: M, depth: number) {
+  function form(xo: PDFDict, name: string, res: PDFDict, ctm: M, depth: number, mode: number) {
     const s = xo.lookup(PDFName.of(name));
     if (!(s instanceof PDFStream) || s.dict.lookup(PDFName.of('Subtype'))?.toString() !== '/Form') return;
     const mx = s.dict.lookup(PDFName.of('Matrix'));
@@ -217,7 +221,7 @@ export function stripPageText(doc: PDFDocument, pageIndex: number, boxes: StripB
     }
     const before = own instanceof PDFDict ? own.lookup(PDFName.of('XObject'))?.toString() : '';
     const data = bytesOf(s);
-    const out = run(data, own instanceof PDFDict ? own : res, mul(m, ctm), depth + 1);
+    const out = run(data, own instanceof PDFDict ? own : res, mul(m, ctm), depth + 1, mode);
     if (own instanceof PDFDict) nestedChanged = own.lookup(PDFName.of('XObject'))?.toString() !== before;
     if (!out && !nestedChanged) return;
     const copy = doc.context.flateStream(out ?? data);
