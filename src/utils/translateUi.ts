@@ -14,24 +14,35 @@ import { btn, field, muted, sel, storeNewPdf } from './kit71';
 
 /** Reads the paper colour around a text box from the rendered page. */
 export function makeBgSampler(doc: any): BgSampler {
-  let cur: { n: number; width: number; height: number; data: Uint8ClampedArray; vp: any } | null = null;
+  let cur: { n: number; width: number; height: number; data: Uint8ClampedArray | null; vp: any } | null = null;
   return async (n, corners) => {
     if (cur?.n !== n) {
+      cur = null;
       const c = await renderPdfPage(doc, n, 1.5);
-      const vp = (await doc.getPage(n)).getViewport({ scale: 1.5 });
-      const g = c.getContext('2d', { willReadFrequently: true })!;
-      const img = g.getImageData(0, 0, c.width, c.height);
-      cur = { n, width: c.width, height: c.height, data: img.data, vp };
+      try {
+        if (!c.width || !c.height) {
+          cur = { n, width: 0, height: 0, data: null, vp: null };
+        } else {
+          const vp = (await doc.getPage(n)).getViewport({ scale: 1.5 });
+          const g = c.getContext('2d', { willReadFrequently: true })!;
+          const img = g.getImageData(0, 0, c.width, c.height);
+          cur = { n, width: c.width, height: c.height, data: img.data, vp };
+        }
+      } finally {
+        c.width = 0; c.height = 0;
+      }
     }
-    const p = corners.map(([x, y]) => cur!.vp.convertToViewportPoint(x, y) as [number, number]);
+    if (!cur || !cur.data) return null;
+    const { width, height, data, vp } = cur;
+    const p = corners.map(([x, y]) => vp.convertToViewportPoint(x, y) as [number, number]);
     const x0 = Math.min(p[0][0], p[1][0]) - 1, x1 = Math.max(p[0][0], p[1][0]) + 1, y0 = Math.min(p[0][1], p[1][1]), y1 = Math.max(p[0][1], p[1][1]);
     const px: [number, number, number][] = [];
-    const xa = Math.max(0, Math.min(cur.width - 1, Math.round(x0))), xb = Math.max(0, Math.min(cur.width - 1, Math.round(x1)));
-    const ya = Math.max(0, Math.min(cur.height - 1, Math.round(Math.min(y0, y1)))), yb = Math.max(0, Math.min(cur.height - 1, Math.round(Math.max(y0, y1))));
+    const xa = Math.max(0, Math.min(width - 1, Math.round(x0))), xb = Math.max(0, Math.min(width - 1, Math.round(x1)));
+    const ya = Math.max(0, Math.min(height - 1, Math.round(Math.min(y0, y1)))), yb = Math.max(0, Math.min(height - 1, Math.round(Math.max(y0, y1))));
     for (let y = ya; y <= yb; y += Math.max(1, Math.round((yb - ya) / 4) || 1)) {
       for (let x = xa; x <= xb; x += Math.max(1, Math.round((xb - xa) / 8) || 1)) {
-        const idx = (y * cur.width + x) * 4;
-        px.push([cur.data[idx], cur.data[idx + 1], cur.data[idx + 2]]);
+        const idx = (y * width + x) * 4;
+        px.push([data[idx], data[idx + 1], data[idx + 2]]);
       }
     }
     // Glyph pixels are a minority if the window includes paper. The dominant bucket is the background.

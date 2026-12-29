@@ -547,9 +547,10 @@ export function parseNumbered(reply: string, n: number): string[] {
   while ((m = re.exec(reply)) !== null) { const i = Number(m[1]) - 1; if (i >= 0 && i < n) out[i] = m[2].trim(); }
   return out;
 }
-const isSerbian = (langName: string) => /srpski|serbian|српски/i.test(langName);
-const serbianLatin = (langName: string) => isSerbian(langName) && /ijekavica|latinica|latin|srpski \(ijekav/i.test(langName) && !/ćiril|ciril|cyril|ћирил/i.test(langName);
-const serbianCyrillic = (langName: string) => isSerbian(langName) && /ćiril|ciril|cyril|ћирил/i.test(langName);
+const isSerbianCode = (langName: string) => /^\s*sr(?:[-_]|$)/i.test(langName);
+const isSerbian = (langName: string) => /srpski|serbian|српски/i.test(langName) || isSerbianCode(langName);
+const serbianLatin = (langName: string) => isSerbian(langName) && (/ijekavica|latinica|latin|latn|srpski \(ijekav/i.test(langName) || /^\s*sr(?:[-_]rs)?\s*$/i.test(langName)) && !/ćiril|ciril|cyril|cyrl|ћирил/i.test(langName);
+const serbianCyrillic = (langName: string) => isSerbian(langName) && /ćiril|ciril|cyril|cyrl|ћирил/i.test(langName);
 export const translatePrompt = (texts: string[], langName: string) => {
   let rules = 'Translate every numbered text into ' + langName + '. Keep the numbers [[1]], [[2]] and keep marks like ⟦1⟧, all figures, dates and amounts exactly as they are. Be concise so the text fits the same space. Reply only with the numbered translations.';
   if (serbianLatin(langName)) {

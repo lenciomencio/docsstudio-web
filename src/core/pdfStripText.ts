@@ -412,7 +412,7 @@ function rewrite(toks: Tok[], boxes: StripBox[], resources: PDFDict | undefined,
           } else { anyKept = true; rebuilt.push(it.raw); }
         }
       }
-      if (anyRemoved && !anyKept) emit('[' + rebuilt.filter(x => /^-?\d/.test(x)).join(' ') + '] TJ');
+      if (anyRemoved && !anyKept) emit('[' + rebuilt.filter(x => /^-?(?:\d|\.\d)/.test(x)).join(' ') + '] TJ');
       else if (anyRemoved) emit('[' + rebuilt.join(' ') + '] TJ');
       else emit('[' + items.map(x => x.raw).join(' ') + '] TJ');
       continue;

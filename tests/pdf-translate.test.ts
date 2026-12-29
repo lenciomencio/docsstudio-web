@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { PDFDocument, StandardFonts, degrees, rgb } from 'pdf-lib';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -615,8 +615,57 @@ describe('overlay translation removes the source language', () => {
     }
   });
 
+  it('returns null for a 0×0 canvas in makeBgSampler() and renders that page only once', async () => {
+    const { makeBgSampler } = await import('../src/utils/translateUi');
+    const pdftext = await import('../src/core/pdftext');
+    const render = vi.spyOn(pdftext, 'renderPdfPage');
+    const prevDoc = (globalThis as any).document;
+    const canvas = {
+      width: 0,
+      height: 0,
+      getContext: () => ({
+        fillStyle: '',
+        fillRect: () => {},
+        getImageData: () => { throw new DOMException('The source width is 0', 'IndexSizeError'); },
+      }),
+    };
+    (globalThis as any).document = { createElement: () => canvas };
+    try {
+      const renderPage = vi.fn(() => ({ promise: Promise.resolve() }));
+      const fakeDoc = {
+        getPage: async () => ({
+          getViewport: () => ({ width: 0, height: 0, convertToViewportPoint: (x: number, y: number) => [x, y] }),
+          render: renderPage,
+        }),
+      };
+      const sampler = makeBgSampler(fakeDoc);
+      for (let i = 0; i < 5; i++) {
+        expect(await sampler(1, [[5, 5], [20, 20]])).toBeNull();
+      }
+      expect(render).toHaveBeenCalledTimes(1);
+      expect(render).toHaveBeenCalledWith(fakeDoc, 1, 1.5);
+      expect(renderPage).toHaveBeenCalledTimes(1);
+      expect(canvas.width).toBe(0);
+      expect(canvas.height).toBe(0);
+    } finally {
+      render.mockRestore();
+      (globalThis as any).document = prevDoc;
+    }
+  });
+
   it('does not apply Serbian prompt rules to other Cyrillic or Latin languages', () => {
     expect(translatePrompt(['Hallo'], 'srpski (ćirilica)')).toMatch(/Cyrillic script/);
+    for (const code of ['sr', 'sr-RS', 'sr-Latn', 'sr_Latn', 'sr-Latn-RS']) {
+      expect(translatePrompt(['Hallo'], code)).toMatch(/Serbian ijekavian \(ijekavica\) in Latin script/);
+      expect(translatePrompt(['Hallo'], code)).not.toMatch(/Cyrillic script/);
+    }
+    for (const code of ['sr-Cyrl', 'SR_CYRL', 'sr-Cyrl-RS']) {
+      expect(translatePrompt(['Hallo'], code)).toMatch(/Cyrillic script/);
+    }
+    for (const lang of ['Russian', 'Bulgarian', 'bosanski', 'hrvatski', 'Russian (Cyrillic)', 'ru-Cyrl', 'hr-Latn', 'bs-Latn', 'Sri Lankan (latinica)', 'Sranan (Cyrillic)']) {
+      const prompt = translatePrompt(['Hallo'], lang);
+      expect(prompt).toBe(translatePrompt(['Hallo'], 'English').replace('English', lang));
+    }
     expect(translatePrompt(['Hallo'], 'Russian (Cyrillic)')).not.toMatch(/Serbian|ijekavian|ијекавица/i);
     expect(translatePrompt(['Hallo'], 'Bulgarian (Cyrillic)')).not.toMatch(/Serbian|ijekavian|ијекавица/i);
     expect(translatePrompt(['Hallo'], 'bosanski (latinica)')).not.toMatch(/Serbian|ijekavian|Croatian-only/i);
