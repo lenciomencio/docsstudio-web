@@ -1,8 +1,8 @@
 import { describe, it, expect } from 'vitest';
-import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
+import { PDFDocument, StandardFonts, degrees, rgb } from 'pdf-lib';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { parsePageRange, translatePdfLayout, readBlocks, translatePrompt } from '../src/core/pdfTranslate';
+import { parsePageRange, translatePdfLayout, readBlocks, translatePrompt, visibleTextItems } from '../src/core/pdfTranslate';
 import { pdfPagesText } from '../src/core/pdftext';
 
 function testFonts() {
@@ -356,5 +356,292 @@ describe('overlay translation removes the source language', () => {
     expect(p).toMatch(/tisuća/);
     expect(p).toMatch(/njemački/);
     expect(translatePrompt(['Hallo'], 'English')).not.toMatch(/ijekavian/);
+  });
+
+  it('does not duplicate an inline image (BI..EI) followed by another operator', async () => {
+    const d = await PDFDocument.create();
+    const page = d.addPage([400, 300]);
+    const font = await d.embedFont(StandardFonts.Helvetica);
+    page.drawText('Weg damit', { x: 40, y: 200, size: 12, font });
+    const loaded = await PDFDocument.load(await d.save());
+    const raw = [
+      'q',
+      '10 0 0 10 20 20 cm',
+      'BI /W 1 /H 1 /CS /G /BPC 8 ID A EI',
+      '0 0 0 rg',
+      'Q',
+    ].join('\n');
+    loaded.getPage(0).node.addContentStream(loaded.context.register(loaded.context.flateStream(raw)));
+    const { stripTextInBoxes } = await import('../src/core/pdfStripText');
+    stripTextInBoxes(loaded, 0, [{ x: 38, y: 196, w: 120, h: 16 }]);
+    const stream = await pageStream(await loaded.save());
+    expect(stream.match(/\bBI\b/g)?.length).toBe(1);
+    expect(stream.match(/\bEI\b/g)?.length).toBe(1);
+    expect(stream).toContain('0 0 0 rg');
+    expect(stream).not.toContain('EI 0 0 0 rg');
+  });
+
+  it('preserves BDC inline dictionaries containing true, false, and null without treating them as operators', async () => {
+    const d = await PDFDocument.create();
+    const page = d.addPage([400, 300]);
+    const font = await d.embedFont(StandardFonts.Helvetica);
+    page.drawText('Entfernen', { x: 40, y: 200, size: 12, font });
+    const loaded = await PDFDocument.load(await d.save());
+    const helv = loaded.getPage(0).node.Resources()!.lookup(loaded.context.obj('Font')) as any;
+    const fontName = helv.keys()[0].toString();
+    const raw = [
+      '/Artifact << /Attached [ /Top ] /Flag true /Hidden false /Note null >> BDC',
+      'BT',
+      `${fontName} 12 Tf`,
+      '1 0 0 1 40 240 Tm',
+      '(Bleibt stehen) Tj',
+      'ET',
+      'EMC',
+    ].join('\n');
+    loaded.getPage(0).node.addContentStream(loaded.context.register(loaded.context.flateStream(raw)));
+    const { stripTextInBoxes } = await import('../src/core/pdfStripText');
+    stripTextInBoxes(loaded, 0, [{ x: 38, y: 196, w: 120, h: 16 }]);
+    const bytes = await loaded.save();
+    const stream = await pageStream(bytes);
+    expect(stream.match(/\/Flag true/g)?.length).toBe(1);
+    expect(stream.match(/\/Hidden false/g)?.length).toBe(1);
+    expect(stream.match(/\/Note null/g)?.length).toBe(1);
+    expect(stream).toMatch(/\/Artifact << .*\/Flag true .*\/Hidden false .*\/Note null >> BDC/);
+    const text = (await pdfPagesText(bytes))[0].text;
+    expect(text).toContain('Bleibt stehen');
+    expect(text).not.toContain('Entfernen');
+  });
+
+  it('accounts for cm scaling and negative font size in showAdvance when stripping text', async () => {
+    const d = await PDFDocument.create();
+    const page = d.addPage([400, 300]);
+    const font = await d.embedFont(StandardFonts.Helvetica);
+    page.drawText('Anchor', { x: 10, y: 10, size: 10, font });
+    const loaded = await PDFDocument.load(await d.save());
+    const helv = loaded.getPage(0).node.Resources()!.lookup(loaded.context.obj('Font')) as any;
+    const fontName = helv.keys()[0].toString();
+    // 0.1x CTM with 120pt font => effective 12pt at (50, 200); plus nearby kept text at (50, 175)
+    // Without CTM in showAdvance(), size=120 would make the box 138pt tall and accidentally strip the text at y=175!
+    const raw = [
+      'q',
+      '0.1 0 0 0.1 0 0 cm',
+      'BT',
+      `${fontName} 120 Tf`,
+      '1 0 0 1 500 2000 Tm',
+      '(Skaliert weg) Tj',
+      '1 0 0 1 500 1750 Tm',
+      '(Nahe Zeile bleibt) Tj',
+      'ET',
+      'Q',
+      'q',
+      '1 0 0 -1 0 300 cm',
+      'BT',
+      `${fontName} -12 Tf`,
+      '1 0 0 1 50 180 Tm',
+      '(Negativ weg) Tj',
+      'ET',
+      'Q',
+    ].join('\n');
+    loaded.getPage(0).node.addContentStream(loaded.context.register(loaded.context.flateStream(raw)));
+    const { stripTextInBoxes } = await import('../src/core/pdfStripText');
+    stripTextInBoxes(loaded, 0, [
+      { x: 48, y: 196, w: 90, h: 16 },
+      { x: 48, y: 116, w: 90, h: 16 },
+    ]);
+    const text = (await pdfPagesText(await loaded.save()))[0].text;
+    expect(text).not.toContain('Skaliert weg');
+    expect(text).not.toContain('Negativ weg');
+    expect(text).toContain('Nahe Zeile bleibt');
+  });
+
+  it('restores rendering mode after q ... 3 Tr ... Q and translates visible text that follows', async () => {
+    const d = await PDFDocument.create();
+    const page = d.addPage([400, 300]);
+    const font = await d.embedFont(StandardFonts.Helvetica);
+    page.drawText('Kopf', { x: 40, y: 270, size: 12, font });
+    const loaded = await PDFDocument.load(await d.save());
+    const helv = loaded.getPage(0).node.Resources()!.lookup(loaded.context.obj('Font')) as any;
+    const fontName = helv.keys()[0].toString();
+    const raw = [
+      'q',
+      '2 0 0 2 10 20 cm',
+      'BT',
+      '3 Tr',
+      `${fontName} 10 Tf`,
+      '12 TL',
+      '15 40 Td',
+      '(OCRHIDDENONE) Tj',
+      'T*',
+      '(OCRHIDDENTWO) Tj',
+      'ET',
+      'Q',
+      'BT',
+      `${fontName} 12 Tf`,
+      '1 0 0 1 40 210 Tm',
+      '(Sichtbar nach Q) Tj',
+      'ET',
+    ].join('\n');
+    loaded.getPage(0).node.addContentStream(loaded.context.register(loaded.context.flateStream(raw)));
+    const seen: string[] = [];
+    const r = await translatePdfLayout(await loaded.save(), {
+      fonts: testFonts(),
+      translate: async texts => {
+        seen.push(...texts);
+        return texts.map(t => t.includes('Sichtbar') ? 'Vidljivo poslije Q' : t);
+      },
+    });
+    expect(seen.join(' ')).toContain('Sichtbar nach Q');
+    expect(seen.join(' ')).not.toContain('OCRHIDDENONE');
+    expect(seen.join(' ')).not.toContain('OCRHIDDENTWO');
+    const text = (await pdfPagesText(r.bytes))[0].text;
+    expect(text).toContain('Vidljivo poslije Q');
+    expect(text).toContain('OCRHIDDENONE');
+    expect(text).toContain('OCRHIDDENTWO');
+    expect(text).not.toContain('Sichtbar nach Q');
+  });
+
+  it('translates rotated text (90 deg) with properly rotated cover offset and overlap metrics', async () => {
+    const d = await PDFDocument.create();
+    const page = d.addPage([400, 400]);
+    const font = await d.embedFont(StandardFonts.Helvetica);
+    page.drawText('Senkrechter Titel', { x: 100, y: 120, size: 14, font, rotate: degrees(90) });
+    const r = await translatePdfLayout(await d.save(), {
+      fonts: testFonts(),
+      translate: async texts => texts.map(() => 'Uspravni naslov'),
+    });
+    const text = (await pdfPagesText(r.bytes))[0].text;
+    expect(text).toContain('Uspravni naslov');
+    expect(text).not.toContain('Senkrechter Titel');
+    // For 90° rotation, at(u, v - 0.18*size) shifts +x (perpendicular to baseline), not +y!
+    // Line origin is (100, 120) => u = 120, v = -100; pad = 0.6 => run.u = 119.4, v' = -100 - 2.52 = -102.52
+    // at(119.4, -102.52) = [102.52, 119.4]
+    const stream = await pageStream(r.bytes);
+    expect(stream).toMatch(/1 0 0 1 102\.5\d* 119\.4 cm/);
+
+    // Verify rotated itemMetrics detects overlap for two 90° items stacked at the same position
+    const rotOverlap = visibleTextItems([
+      { str: 'Old vertical', transform: [0, 12, -12, 0, 100, 120], width: 80 },
+      { str: 'New vertical', transform: [0, 12, -12, 0, 100, 120], width: 80 },
+    ]);
+    expect(rotOverlap.visible.map(i => i.str)).toEqual(['New vertical']);
+    expect(rotOverlap.hidden.map(i => i.str)).toEqual(['Old vertical']);
+  });
+
+  it('stabilizes initial paper colour in coverRuns when left edge hits a dark table border', async () => {
+    const d = await PDFDocument.create();
+    const page = d.addPage([400, 300]);
+    const font = await d.embedFont(StandardFonts.Helvetica);
+    page.drawText('Tabellenzelle', { x: 60, y: 180, size: 12, font });
+    const r = await translatePdfLayout(await d.save(), {
+      fonts: testFonts(),
+      translate: async texts => texts.map(() => 'Celija tabele'),
+      sampleBg: async (_page, corners) => {
+        const x = (corners[0][0] + corners[1][0]) / 2;
+        // Dark vertical table border sits right at x = 59..59.8 (hitting probes[0] and the near-left bg probe)
+        if (x >= 58.8 && x <= 59.8) return [0, 0, 0];
+        return [1, 1, 1];
+      },
+    });
+    const stream = await pageStream(r.bytes);
+    expect(stream).not.toMatch(/0 0 0 rg[\s\S]{0,80}?1 0 0 1 59\.4/);
+    expect(stream).toMatch(/1 1 1 rg[\s\S]{0,80}?1 0 0 1 59\.4/);
+  });
+
+  it('caches a single getImageData call per page in makeBgSampler()', async () => {
+    const { makeBgSampler } = await import('../src/utils/translateUi');
+    const prevDoc = (globalThis as any).document;
+    let getImageDataCalls = 0;
+    const width = 40, height = 40;
+    const makePixels = (bg: [number, number, number]) => {
+      const data = new Uint8ClampedArray(width * height * 4);
+      for (let i = 0; i < width * height; i++) {
+        // 1 in 6 pixels is dark glyph ink, rest is paper
+        const ink = i % 6 === 0;
+        data[i * 4] = ink ? 10 : bg[0];
+        data[i * 4 + 1] = ink ? 10 : bg[1];
+        data[i * 4 + 2] = ink ? 10 : bg[2];
+        data[i * 4 + 3] = 255;
+      }
+      return data;
+    };
+    const pageColors: Record<number, [number, number, number]> = {
+      1: [240, 240, 200],
+      2: [200, 230, 250],
+    };
+    let activePage = 1;
+    (globalThis as any).document = {
+      createElement: () => ({
+        width,
+        height,
+        getContext: () => ({
+          fillStyle: '',
+          fillRect: () => {},
+          getImageData: (_x: number, _y: number, w: number, h: number) => {
+            getImageDataCalls++;
+            expect(w).toBe(width);
+            expect(h).toBe(height);
+            return { data: makePixels(pageColors[activePage]) };
+          },
+        }),
+      }),
+    };
+    try {
+      const fakeDoc = {
+        getPage: async (n: number) => {
+          activePage = n;
+          return {
+            getViewport: () => ({
+              width,
+              height,
+              convertToViewportPoint: (x: number, y: number) => [x, y],
+            }),
+            render: () => ({ promise: Promise.resolve() }),
+          };
+        },
+      };
+      const sampler = makeBgSampler(fakeDoc);
+      const c1 = await sampler(1, [[5, 5], [20, 20]]);
+      const c2 = await sampler(1, [[10, 10], [25, 25]]);
+      const c3 = await sampler(1, [[12, 8], [30, 18]]);
+      expect(getImageDataCalls).toBe(1);
+      expect(c1![0]).toBeCloseTo(240 / 255, 2);
+      expect(c2![2]).toBeCloseTo(200 / 255, 2);
+      expect(c3![1]).toBeCloseTo(240 / 255, 2);
+      const p2 = await sampler(2, [[5, 5], [20, 20]]);
+      expect(getImageDataCalls).toBe(2);
+      expect(p2![2]).toBeCloseTo(250 / 255, 2);
+    } finally {
+      (globalThis as any).document = prevDoc;
+    }
+  });
+
+  it('does not apply Serbian prompt rules to other Cyrillic or Latin languages', () => {
+    expect(translatePrompt(['Hallo'], 'srpski (ćirilica)')).toMatch(/Cyrillic script/);
+    expect(translatePrompt(['Hallo'], 'Russian (Cyrillic)')).not.toMatch(/Serbian|ijekavian|ијекавица/i);
+    expect(translatePrompt(['Hallo'], 'Bulgarian (Cyrillic)')).not.toMatch(/Serbian|ijekavian|ијекавица/i);
+    expect(translatePrompt(['Hallo'], 'bosanski (latinica)')).not.toMatch(/Serbian|ijekavian|Croatian-only/i);
+    expect(translatePrompt(['Hallo'], 'hrvatski (ijekavica)')).not.toMatch(/Serbian|Croatian-only/i);
+  });
+
+  it('handles a real double translatePdfLayout -> translatePdfLayout pass with DejaVuSans (Type0/CID)', async () => {
+    const src = await multiPagePdf(['Dieses Handbuch beschreibt neue Funktionen']);
+    const pass1 = await translatePdfLayout(src, {
+      fonts: testFonts(),
+      translate: async texts => texts.map(() => 'Ovaj priručnik opisuje nove funkcije i rješenja'),
+    });
+    const t1 = (await pdfPagesText(pass1.bytes))[0].text;
+    expect(t1).toContain('priručnik');
+    expect(t1).toContain('rješenja');
+    expect(t1).not.toContain('Dieses Handbuch');
+
+    const pass2 = await translatePdfLayout(pass1.bytes, {
+      fonts: testFonts(),
+      translate: async texts => texts.map(() => 'This manual describes new features and solutions'),
+    });
+    const t2 = (await pdfPagesText(pass2.bytes))[0].text;
+    expect(t2).toContain('This manual describes new features and solutions');
+    expect(t2).not.toContain('Dieses Handbuch');
+    expect(t2).not.toContain('priručnik');
+    expect(t2).not.toContain('rješenja');
   });
 });

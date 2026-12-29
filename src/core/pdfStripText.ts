@@ -17,7 +17,7 @@ const mul = (m: Mat, n: Mat): Mat => [
 ];
 const apply = (m: Mat, x: number, y: number): [number, number] => [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]];
 
-type Tok = { k: 'n' | 's' | 'name' | 'op' | 'arr' | 'dict' | 'other'; raw: string; n?: number; s?: Uint8Array; items?: Tok[] };
+type Tok = { k: 'n' | 's' | 'name' | 'op' | 'arr' | 'dict' | 'bi' | 'other'; raw: string; n?: number; s?: Uint8Array; items?: Tok[] };
 
 const isWs = (c: number) => c === 0 || c === 9 || c === 10 || c === 12 || c === 13 || c === 32;
 const isDelim = (c: number) => isWs(c) || c === 0x28 || c === 0x29 || c === 0x3c || c === 0x3e || c === 0x5b || c === 0x5d || c === 0x7b || c === 0x7d || c === 0x2f || c === 0x25;
@@ -98,11 +98,12 @@ function tokenize(src: Uint8Array): Tok[] {
       if (j < len && isWs(src[j])) j++;
       while (j < len - 1 && !(src[j] === 0x45 && src[j + 1] === 0x49 && (j === 0 || isWs(src[j - 1])) && (j + 2 >= len || isWs(src[j + 2]) || isDelim(src[j + 2])))) j++;
       if (j < len - 1) j += 2;
-      out.push({ k: 'other', raw: slice(start, j) });
+      out.push({ k: 'bi', raw: slice(start, j) });
       i = j;
       continue;
     }
-    out.push({ k: raw === '[' || raw === ']' ? 'other' : 'op', raw });
+    const isKeyword = raw === 'true' || raw === 'false' || raw === 'null';
+    out.push({ k: raw === '[' || raw === ']' || isKeyword ? 'other' : 'op', raw });
   }
   return out;
 }
@@ -255,9 +256,12 @@ function showAdvance(g: GState, bytes: Uint8Array): { tx: number; ty: number; bo
       tx += ((w0 / 1000) * g.fontSize + g.tc + (code === 32 && g.font.bytes === 1 ? g.tw : 0)) * th;
     }
   }
-  const origin = apply(mul(g.ctm, g.tm), 0, g.ts);
-  const end = apply(mul(g.ctm, g.tm), g.font.wmode === 1 ? 0 : tx, g.font.wmode === 1 ? ty : 0);
-  const size = Math.hypot(g.tm[0], g.tm[1]) * g.fontSize || g.fontSize;
+  const m = mul(g.ctm, g.tm);
+  const origin = apply(m, 0, g.ts);
+  const end = apply(m, g.font.wmode === 1 ? 0 : tx, g.font.wmode === 1 ? g.ts + ty : g.ts);
+  const absFs = Math.abs(g.fontSize);
+  const scale = Math.hypot(m[2], m[3]) || Math.hypot(m[0], m[1]) || 1;
+  const size = scale * absFs || absFs;
   const x = Math.min(origin[0], end[0]) - size * 0.05;
   const y = Math.min(origin[1], end[1]) - size * 0.3;
   const w = Math.abs(end[0] - origin[0]) + size * 0.2;
@@ -278,14 +282,6 @@ function tjNumberAdvance(g: GState, n: number): { tx: number; ty: number } {
 function moveText(g: GState, tx: number, ty: number) {
   g.tlm = mul(g.tlm, [1, 0, 0, 1, tx, ty]);
   g.tm = [...g.tlm] as Mat;
-}
-
-/** Collect TJ array items starting at index of '['. Returns items and index after ']'. */
-function readArray(toks: Tok[], start: number): { items: Tok[]; next: number } {
-  const items: Tok[] = [];
-  let i = start + 1;
-  while (i < toks.length && toks[i].raw !== ']') items.push(toks[i++]);
-  return { items, next: i < toks.length ? i + 1 : i };
 }
 
 function originKept(g: GState, keep: StripBox[]): boolean {
@@ -326,7 +322,7 @@ function rewrite(toks: Tok[], boxes: StripBox[], resources: PDFDict | undefined,
 
   for (let i = 0; i < toks.length; i++) {
     const t = toks[i];
-    if (t.k !== 'op') { if (t.raw.startsWith('BI')) emit(t.raw); continue; }
+    if (t.k !== 'op') { if (t.k === 'bi') emit(t.raw); continue; }
     const op = t.raw;
     const prev = (k: number) => toks[i - k];
     if (op === 'q') { stack.push(cloneState(gs)); emit('q'); continue; }
@@ -424,7 +420,7 @@ function rewrite(toks: Tok[], boxes: StripBox[], resources: PDFDict | undefined,
     // generic operator: copy operands immediately before it
     let k = i - 1;
     const args: string[] = [];
-    while (k >= 0 && toks[k].k !== 'op' && toks[k].raw !== 'BI') {
+    while (k >= 0 && toks[k].k !== 'op' && toks[k].k !== 'bi') {
       if (toks[k].raw === ']' ) { // array operand
         let d = 1, p = k - 1;
         while (p >= 0 && d) { if (toks[p].raw === ']') d++; else if (toks[p].raw === '[') d--; p--; }
@@ -466,7 +462,7 @@ function concatContents(doc: PDFDocument, page: PDFPage): Uint8Array {
   return out;
 }
 
-/** Strip painted text whose glyphs intersect any of the boxes (PDF user space). */
+/** Strip painted text whose glyphs intersect any of the boxes (PDF user space). Rewrites page content streams only; text inside Form XObjects invoked via Do is not stripped yet. */
 export function stripTextInBoxes(doc: PDFDocument, pageIndex: number, boxes: StripBox[], keep: StripBox[] = []): void {
   if (!boxes.length) return;
   const page = doc.getPage(pageIndex);

@@ -27,7 +27,20 @@ type TextItem = { str: string; transform: number[]; width: number; bold?: boolea
 const itemMetrics = (it: TextItem) => {
   const [a, b, c, d, e, f] = it.transform;
   const size = Math.hypot(c, d) || Math.hypot(a, b) || 1;
-  return { x: e, y: f - size * 0.28, w: Math.max(it.width, size * 0.3), h: size * 1.12, size };
+  const len = Math.max(it.width, size * 0.3);
+  if (Math.abs(b) < 1e-4 && a >= 0) {
+    return { x: e, y: f - size * 0.28, w: len, h: size * 1.12, size };
+  }
+  const th = Math.atan2(b, a), cos = Math.cos(th), sin = Math.sin(th);
+  const corners: [number, number][] = [
+    [0, -size * 0.28],
+    [len, -size * 0.28],
+    [0, size * 0.84],
+    [len, size * 0.84],
+  ].map(([u, v]) => [e + u * cos - v * sin, f + u * sin + v * cos]);
+  const xs = corners.map(p => p[0]), ys = corners.map(p => p[1]);
+  const x = Math.min(...xs), y = Math.min(...ys);
+  return { x, y, w: Math.max(...xs) - x, h: Math.max(...ys) - y, size };
 };
 const boxesOverlap = (a: StripBox, b: StripBox) => {
   const ix = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x);
@@ -61,26 +74,76 @@ const lineStripBox = (line: TLine, size: number, angle: number): StripBox => {
   const x = Math.min(...xs), y = Math.min(...ys);
   return { x, y, w: Math.max(...xs) - x, h: Math.max(...ys) - y };
 };
+type Mat = [number, number, number, number, number, number];
+const IDENT: Mat = [1, 0, 0, 1, 0, 0];
+const mulMat = (m: Mat, n: Mat): Mat => [
+  m[0] * n[0] + m[2] * n[1], m[1] * n[0] + m[3] * n[1],
+  m[0] * n[2] + m[2] * n[3], m[1] * n[2] + m[3] * n[3],
+  m[0] * n[4] + m[2] * n[5] + m[4], m[1] * n[4] + m[3] * n[5] + m[5],
+];
+const readMat = (args: any): Mat | null => {
+  const m = Array.isArray(args) && args.length >= 6 && typeof args[0] === 'number' ? args : args?.[0];
+  if (!m) return null;
+  return [
+    Number(m[0] ?? m.a ?? 1), Number(m[1] ?? m.b ?? 0),
+    Number(m[2] ?? m.c ?? 0), Number(m[3] ?? m.d ?? 1),
+    Number(m[4] ?? m.e ?? 0), Number(m[5] ?? m.f ?? 0),
+  ];
+};
 /** Rendering modes 3 and 7 paint nothing. OCR layers over photos use them, and must stay untouched. */
-async function withoutInvisibleText<T extends { transform: number[] }>(page: any, items: T[]): Promise<T[]> {
+async function withoutInvisibleText<T extends { transform: number[] }>(ops: { fnArray: number[]; argsArray: any[] } | null, items: T[]): Promise<T[]> {
+  if (!ops) return items;
   try {
     const { OPS } = await pdfjsLib();
-    const ops = await page.getOperatorList();
-    let mode = 0, x = 0, y = 0;
+    let ctm: Mat = [...IDENT];
+    let tm: Mat = [...IDENT];
+    let tlm: Mat = [...IDENT];
+    let mode = 0, tl = 0;
+    const stack: { ctm: Mat; mode: number; tl: number }[] = [];
     const hidden: { x: number; y: number }[] = [];
+    const recordIfHidden = () => {
+      if (mode !== 3 && mode !== 7) return;
+      const m = mulMat(ctm, tm);
+      hidden.push({ x: m[4], y: m[5] });
+    };
     for (let i = 0; i < ops.fnArray.length; i++) {
       const fn = ops.fnArray[i], args = ops.argsArray[i];
-      if (fn === OPS.setTextRenderingMode) mode = Number(args?.[0] ?? 0);
-      else if (fn === OPS.setTextMatrix) {
-        const m = args?.[0];
-        if (m) { x = Number(m[4] ?? m.e ?? 0); y = Number(m[5] ?? m.f ?? 0); }
-      } else if ((fn === OPS.showText || fn === OPS.showSpacedText) && (mode === 3 || mode === 7)) hidden.push({ x, y });
+      if (fn === OPS.save) stack.push({ ctm: [...ctm] as Mat, mode, tl });
+      else if (fn === OPS.restore) {
+        const s = stack.pop();
+        if (s) { ctm = s.ctm; mode = s.mode; tl = s.tl; }
+      } else if (fn === OPS.transform) {
+        const m = readMat(args);
+        if (m) ctm = mulMat(ctm, m);
+      } else if (fn === OPS.beginText) {
+        tm = [...IDENT]; tlm = [...IDENT];
+      } else if (fn === OPS.setTextRenderingMode) {
+        mode = Number(args?.[0] ?? 0);
+      } else if (fn === OPS.setLeading) {
+        tl = Number(args?.[0] ?? 0);
+      } else if (fn === OPS.setTextMatrix) {
+        const m = readMat(args);
+        if (m) { tm = m; tlm = [...m] as Mat; }
+      } else if (fn === OPS.moveText || fn === OPS.setLeadingMoveText) {
+        const tx = Number(args?.[0] ?? 0), ty = Number(args?.[1] ?? 0);
+        if (fn === OPS.setLeadingMoveText) tl = -ty;
+        tlm = mulMat(tlm, [1, 0, 0, 1, tx, ty]);
+        tm = [...tlm] as Mat;
+      } else if (fn === OPS.nextLine) {
+        tlm = mulMat(tlm, [1, 0, 0, 1, 0, -tl]);
+        tm = [...tlm] as Mat;
+      } else if (fn === OPS.nextLineShowText || fn === OPS.nextLineSetSpacingShowText) {
+        tlm = mulMat(tlm, [1, 0, 0, 1, 0, -tl]);
+        tm = [...tlm] as Mat;
+        recordIfHidden();
+      } else if (fn === OPS.showText || fn === OPS.showSpacedText) {
+        recordIfHidden();
+      }
     }
     if (!hidden.length) return items;
     return items.filter(it => !hidden.some(h => Math.abs((it.transform?.[4] ?? 0) - h.x) < 0.8 && Math.abs((it.transform?.[5] ?? 0) - h.y) < 0.8));
   } catch { return items; }
 }
-const letterCount = (s: string) => (s.match(/\p{L}/gu) ?? []).length;
 const attachStripBoxes = (blocks: TBlock[], hidden: TextItem[]) => {
   const hiddenBoxes = hidden.filter(it => it.str?.trim()).map(it => ({ it, box: itemMetrics(it) }));
   for (const b of blocks) {
@@ -88,13 +151,6 @@ const attachStripBoxes = (blocks: TBlock[], hidden: TextItem[]) => {
     for (const h of hiddenBoxes) if (boxes.some(box => boxesOverlap(box, h.box))) boxes.push(h.box);
     b.strip = boxes;
   }
-};
-/** Covered earlier layers, plus short fragments that only exist on top of those layers. */
-const buriedBoxes = (visible: TextItem[], hidden: TextItem[]): StripBox[] => {
-  const buried = hidden.filter(it => letterCount(it.str) >= 1).map(itemMetrics);
-  const fragments = visible.filter(it => it.str?.trim() && letterCount(it.str) < 2).map(itemMetrics)
-    .filter(box => buried.some(h => boxesOverlap(box, h)));
-  return [...buried, ...fragments];
 };
 
 /** Groups the text items of one page into blocks. Coordinates are in a frame rotated with the text (u along, v up). */
@@ -192,11 +248,10 @@ export function formatPages(pages: number[], dash = '–'): string {
   return out.join(', ');
 }
 
-export async function readBlocks(bytes: Uint8Array, pageNums?: number[]): Promise<{ blocks: TBlock[]; pages: number; pagesWithoutText: number[]; buried: Map<number, StripBox[]> }> {
+export async function readBlocks(bytes: Uint8Array, pageNums?: number[]): Promise<{ blocks: TBlock[]; pages: number; pagesWithoutText: number[] }> {
   const doc = await openPdf(bytes);
   const blocks: TBlock[] = [];
   const none: number[] = [];
-  const buried = new Map<number, StripBox[]>();
   const pages = doc.numPages;
   const targets = pageNums
     ? [...new Set(pageNums.map(n => Math.round(n)).filter(n => n >= 1 && n <= pages))].sort((a, b) => a - b)
@@ -206,21 +261,21 @@ export async function readBlocks(bytes: Uint8Array, pageNums?: number[]): Promis
       const page = await doc.getPage(n);
       const tc = await page.getTextContent();
       const bold = new Map<string, boolean>();
+      let ops: { fnArray: number[]; argsArray: any[] } | null = null;
       try {
-        await page.getOperatorList();
+        ops = await page.getOperatorList();
         for (const it of tc.items) if (it.fontName && !bold.has(it.fontName) && page.commonObjs.has(it.fontName)) { const f = page.commonObjs.get(it.fontName); bold.set(it.fontName, !!f?.bold || /bold|black|heavy/i.test(f?.name ?? '')); }
       } catch { /* bold stays unknown */ }
-      const items: TextItem[] = await withoutInvisibleText(page, tc.items.map((i: any, paint: number) => ({ ...i, bold: bold.get(i.fontName), paint })));
+      const items: TextItem[] = await withoutInvisibleText(ops, tc.items.map((i: any, paint: number) => ({ ...i, bold: bold.get(i.fontName), paint })));
       const { visible, hidden } = visibleTextItems(items);
       const b = groupBlocks(visible, n);
       attachStripBoxes(b, hidden);
-      buried.set(n, buriedBoxes(visible, hidden));
       if (!b.length) none.push(n);
       blocks.push(...b);
       page.cleanup();
     }
   } finally { await doc.loadingTask?.destroy?.(); }
-  return { blocks, pages, pagesWithoutText: none, buried };
+  return { blocks, pages, pagesWithoutText: none };
 }
 
 type Measure = (s: string, size: number) => number;
@@ -285,9 +340,22 @@ async function coverRuns(
 
   // Track the paper in the gaps. A letter is a sudden jump; the gap colour returns after it.
   // A gradient drifts slowly, so the cover follows it instead of treating the drift as a new colour.
+  const initialPaper = (): [number, number, number] => {
+    if (dist(probes[0].c, fallback) < 0.30) return probes[0].c;
+    const win = Math.min(probes.length, look);
+    for (let i = 1; i < win; i++) if (dist(probes[i].c, fallback) < 0.30) return probes[i].c;
+    const clusters: { rep: [number, number, number]; count: number }[] = [];
+    for (let i = 0; i < win; i++) {
+      const hit = clusters.find(cl => dist(cl.rep, probes[i].c) < 0.30);
+      if (hit) hit.count++;
+      else clusters.push({ rep: probes[i].c, count: 1 });
+    }
+    clusters.sort((a, b) => b.count - a.count);
+    return clusters[0]?.rep ?? probes[0].c;
+  };
   const runs: { u: number; w: number; color: [number, number, number] }[] = [];
   let start = left;
-  let paper = probes[0].c;
+  let paper = initialPaper();
   let runColor = paper;
   for (let i = 1; i < probes.length; i++) {
     const c = probes[i].c;
@@ -388,13 +456,32 @@ export async function translatePdfLayout(input: Uint8Array, o: { translate: Tran
     const at = (u: number, v: number): [number, number] => [u * c - v * s, u * s + v * c];
     const pad = 0.6;
     const first = b.lines[0];
-    const bg = (await o.sampleBg?.(b.page, [at(first.u - 1.1, first.v + b.size * 0.18), at(first.u - 0.3, first.v + b.size * 0.55)]).catch(() => null)) ?? [1, 1, 1];
+    const sampleBlockBg = async (): Promise<[number, number, number]> => {
+      if (!o.sampleBg) return [1, 1, 1];
+      const y0 = first.v + b.size * 0.12, y1 = first.v + b.size * 0.62;
+      const spots: [number, number][][] = [
+        [at(first.u - 1.1, y0), at(first.u - 0.3, y1)],
+        [at(first.u - 2.4, y0), at(first.u - 1.6, y1)],
+        [at(first.u + first.w + 0.3, y0), at(first.u + first.w + 1.1, y1)],
+      ];
+      const got = (await Promise.all(spots.map(s => o.sampleBg!(b.page, s).catch(() => null)))).filter((c): c is [number, number, number] => !!c);
+      if (!got.length) return [1, 1, 1];
+      const d = (a: [number, number, number], c2: [number, number, number]) =>
+        Math.abs(a[0] - c2[0]) + Math.abs(a[1] - c2[1]) + Math.abs(a[2] - c2[2]);
+      for (let i = 0; i < got.length; i++) {
+        for (let j = i + 1; j < got.length; j++) {
+          if (d(got[i], got[j]) < 0.25) return [(got[i][0] + got[j][0]) / 2, (got[i][1] + got[j][1]) / 2, (got[i][2] + got[j][2]) / 2];
+        }
+      }
+      return got[0];
+    };
+    const bg = await sampleBlockBg();
     for (const l of b.lines) {
       const left = l.u - pad, right = l.u + l.w + pad;
       const runs = await coverRuns(o.sampleBg, b.page, left, right, l.v, b.size, at, bg);
       for (const run of runs) {
-        const [x, y] = at(run.u, l.v - b.size * 0.24);
-        page.drawRectangle({ x, y: y + b.size * 0.06, width: run.w, height: b.size * 0.92, rotate: degrees(b.angle), color: rgb(run.color[0], run.color[1], run.color[2]) });
+        const [x, y] = at(run.u, l.v - b.size * 0.18);
+        page.drawRectangle({ x, y, width: run.w, height: b.size * 0.92, rotate: degrees(b.angle), color: rgb(run.color[0], run.color[1], run.color[2]) });
       }
     }
     const dark = bg[0] * 0.3 + bg[1] * 0.59 + bg[2] * 0.11 < 0.5;
@@ -460,8 +547,9 @@ export function parseNumbered(reply: string, n: number): string[] {
   while ((m = re.exec(reply)) !== null) { const i = Number(m[1]) - 1; if (i >= 0 && i < n) out[i] = m[2].trim(); }
   return out;
 }
-const serbianLatin = (langName: string) => /ijekavica|latinica|serbian latin|srpski \(ijekav/i.test(langName) && !/ćiril|ciril|cyril/i.test(langName);
-const serbianCyrillic = (langName: string) => /ćiril|ciril|cyrillic/i.test(langName);
+const isSerbian = (langName: string) => /srpski|serbian|српски/i.test(langName);
+const serbianLatin = (langName: string) => isSerbian(langName) && /ijekavica|latinica|latin|srpski \(ijekav/i.test(langName) && !/ćiril|ciril|cyril|ћирил/i.test(langName);
+const serbianCyrillic = (langName: string) => isSerbian(langName) && /ćiril|ciril|cyril|ћирил/i.test(langName);
 export const translatePrompt = (texts: string[], langName: string) => {
   let rules = 'Translate every numbered text into ' + langName + '. Keep the numbers [[1]], [[2]] and keep marks like ⟦1⟧, all figures, dates and amounts exactly as they are. Be concise so the text fits the same space. Reply only with the numbered translations.';
   if (serbianLatin(langName)) {
