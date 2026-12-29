@@ -361,6 +361,11 @@ export function attachAiControls(root: HTMLElement, ctx: AiDocContext): { button
                 ctx.insertText
                   ? h('button', { class: 'ai-mini-btn', onclick: () => { ctx.insertText!(m.content); toast(t71('saved')); } }, '➕ ' + t71('insert'))
                   : null,
+                h('button', { class: 'ai-mini-btn', 'data-testid': 'ai-read', title: 'Čitaj naglas (offline)', onclick: async () => {
+                  const tts = await import('../core/tts');
+                  if (tts.isSpeaking()) { tts.stopSpeaking(); return; }
+                  tts.openReadAloudBar(panel, async () => m.content, 'sr');
+                } }, '🔊 Čitaj naglas'),
                 ...detectedDates.map(d =>
                   h('button', {
                     class: 'ai-mini-btn',
