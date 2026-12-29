@@ -217,8 +217,41 @@ export async function visiblePageText(page: any, OPS: OpsLike, clean: (s: string
     const ops = await page.getOperatorList();
     const { runs } = collectPaintedText(ops, OPS);
     if (!runs.some(r => r.hidden)) return joinTextItems(items, undefined, clean);
-    return joinTextItems(items, hiddenTextItems(items, runs), clean);
+    const visible = joinTextItems(items, hiddenTextItems(items, runs), clean);
+    // Never lose a whole page because visibility analysis removed everything.
+    if (visible.trim()) return visible;
+    return joinTextItems(items, undefined, clean);
   } catch {
     return joinTextItems(items, undefined, clean);
   }
+}
+
+/**
+ * v7.2.13: read aloud extracts only the page currently on screen.
+ * Reuses the text extracted when the bar opened, unless the page or its content changed.
+ */
+export function currentPageSpeechReader(
+  current: () => number,
+  load: (index: number) => Promise<string>,
+  signature: (index: number) => readonly unknown[],
+): () => Promise<string> {
+  let cached: { index: number; sig: readonly unknown[]; text: Promise<string> } | undefined;
+  return async () => {
+    const index = current();
+    const sig = signature(index);
+    if (cached && cached.index === index && cached.sig.length === sig.length) {
+      const previous = cached.sig;
+      if (sig.every((value, i) => value === previous[i])) return cached.text;
+    }
+    const entry = { index, sig, text: load(index) };
+    cached = entry;
+    try {
+      const result = await entry.text;
+      if (!result.trim() && cached === entry) cached = undefined;
+      return result;
+    } catch (e) {
+      if (cached === entry) cached = undefined;
+      throw e;
+    }
+  };
 }

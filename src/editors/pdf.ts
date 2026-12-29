@@ -9,7 +9,7 @@ import { exportFile, safeName } from '../share';
 import { attachAiControls } from '../ai/panel';
 import { openInstantFormsModal } from '../core/forms';
 import { openReadAloudBar } from '../core/tts';
-import { visiblePageText, collectPaintedText, hiddenTextItems } from '../core/pdfVisibleText';
+import { visiblePageText, collectPaintedText, hiddenTextItems, currentPageSpeechReader } from '../core/pdfVisibleText';
 import { openDeadlinesModal } from '../utils/deadlines';
 import { openBehoerdenModal } from '../utils/behoerden';
 import { t71 } from '../i18n71';
@@ -1367,7 +1367,14 @@ export function mount(root: HTMLElement, state: State, api: EditorApi) {
     const ref = state.pages[i];
     if (!ref || !docs[ref.src]) return '';
     const page = await docs[ref.src].getPage(ref.index + 1);
-    let out = await visiblePageText(page, pdfjs.OPS, cleanText);
+    let out: string;
+    try {
+      out = await visiblePageText(page, pdfjs.OPS, cleanText);
+    } catch {
+      return pageText(i);
+    }
+    // Fall back before adding annotations, so an annotation cannot hide a missing page body.
+    if (!out.trim()) return pageText(i);
     const ocr = ocrResults.get(ocrKeyOfRef(ref));
     if (ocr && (!out.trim() || textQuality(out) !== 'ok')) out = ocrPlainText(ocr.words);
     const added = (state.annots[ref.key] ?? []).filter(a => a.kind === 'text').map(a => (a as any).text as string);
@@ -1470,8 +1477,17 @@ export function mount(root: HTMLElement, state: State, api: EditorApi) {
   }
   async function toggleReadAloud() {
     if (isSpeaking()) { stopSpeaking(); return; }
-    const rest = async () => { const parts: string[] = []; for (let i = currentPage(); i < state.pages.length; i++) parts.push(await pageSpeechText(i)); return parts.join('\n\n'); };
-    readText(await rest(), rest);
+    await docsReady();
+    const current = currentPageSpeechReader(currentPage, i => pageSpeechText(i), i => {
+      const ref = state.pages[i];
+      if (!ref) return [];
+      return [
+        ref.key, ref.src, ref.index, ref.rot, docs[ref.src],
+        ocrResults.get(ocrKeyOfRef(ref)),
+        (state.annots[ref.key] ?? []).filter(a => a.kind === 'text').map(a => (a as any).text as string).join('\n'),
+      ];
+    });
+    readText(await current(), current);
   }
   onSpeakingChange(on => { readBtn.textContent = on ? '⏹' : '🔊'; readBtn.title = on ? tr('stopReading') : tr('readAloud'); readBtn.classList.toggle('on', on); readerRead?.(on); });
   let readerRead: ((on: boolean) => void) | null = null;
