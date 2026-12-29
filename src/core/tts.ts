@@ -2,7 +2,13 @@
 // otherwise the browser's speechSynthesis (iPhone Safari, desktop). Nothing is sent to a server.
 // Supports ALL 21+ languages (incl. Serbian, German, English, Greek, Chinese, Japanese, etc.) + speed & pause.
 import { bridge } from '../android';
-import { h, toast } from '../ui';
+import { h, toast as uiToast } from '../ui';
+
+/** Toast that never throws outside a DOM (unit tests run in node). */
+function toast(msg: string, ms = 2200) {
+  if (typeof document === 'undefined') return;
+  try { uiToast(msg, ms); } catch { /* ignore */ }
+}
 
 export const TTS_LANGUAGES: readonly { code: string; bcp47: string; label: string }[] = [
   { code: 'auto', bcp47: 'auto', label: '🌐 Automatski' },
@@ -160,6 +166,63 @@ export function chunks(text: string, max = 1500): string[] {
   return out.filter(Boolean);
 }
 
+/** v7.2.11: native offline-only bridge exposed by the DocsStudio Android app (window.DocsStudioTts). */
+export interface DocsStudioTtsBridge {
+  isAvailable(): boolean;
+  getOfflineLanguagesJson(): string;
+  speak(text: string, langHint: string, rate: number): string;
+  stop(): boolean;
+  isSpeaking(): boolean;
+}
+
+export interface SpeakResult { ok: boolean; lang?: string; voice?: string; reason?: 'no_offline_voice' | 'empty' | 'not_ready' | string; message?: string }
+
+export function nativeTts(): DocsStudioTtsBridge | null {
+  const b = (globalThis as any).DocsStudioTts;
+  return b && typeof b.speak === 'function' ? (b as DocsStudioTtsBridge) : null;
+}
+
+/** Languages (e.g. "de", "sr") that have an installed offline voice on the phone; null when unknown / not in the app. */
+export function offlineLanguages(): string[] | null {
+  const n = nativeTts();
+  if (!n) return null;
+  try {
+    const arr = JSON.parse(n.getOfflineLanguagesJson() || '[]');
+    return Array.isArray(arr) ? arr.map((x: any) => String(x.lang || '').toLowerCase()).filter(Boolean) : [];
+  } catch { return []; }
+}
+
+const BCS = ['sr', 'hr', 'bs'];
+/** True when [langs] contains an offline voice usable for [lang] (sr/hr/bs are interchangeable). */
+export function hasOfflineVoiceFor(lang: string, langs: string[]): boolean {
+  const l = lang.toLowerCase().replace('_', '-').split('-')[0];
+  if (BCS.includes(l)) return langs.some(x => BCS.includes(x));
+  return langs.includes(l);
+}
+
+/** Serbian ijekavian hint telling which offline voice pack to download (used when Android reports no_offline_voice). */
+export function noOfflineVoiceMessage(lang: string, nativeMessage?: string): string {
+  if (nativeMessage && nativeMessage.trim()) return nativeMessage;
+  const l = lang.toLowerCase().split('-')[0];
+  const what = l === 'de' ? 'njemački (Deutsch)' : BCS.includes(l) ? 'srpski, hrvatski ili bosanski' : l === 'en' ? 'engleski' : lang;
+  return 'Na telefonu nema instaliranog offline glasa za ' + what + '. Otvori Podešavanja → Sistem → Jezici i unos → Pretvaranje teksta u govor → Google Speech Services → Instaliraj glasovne podatke i preuzmi taj jezik.';
+}
+
+/** Picks a browser voice that runs locally on the device (never a network/cloud voice). */
+export function pickLocalWebVoice<T extends { lang: string; localService: boolean }>(voices: readonly T[], tag: string): T | null {
+  const local = voices.filter(v => v.localService === true);
+  const t = tag.toLowerCase();
+  const base = t.split('-')[0];
+  const bases = BCS.includes(base) ? [base, ...BCS.filter(x => x !== base)] : [base];
+  const exact = local.find(v => v.lang.toLowerCase().replace('_', '-') === t);
+  if (exact) return exact;
+  for (const b of bases) {
+    const v = local.find(x => x.lang.toLowerCase().split(/[-_]/)[0] === b);
+    if (v) return v;
+  }
+  return null;
+}
+
 type Listener = (speaking: boolean) => void;
 let listener: Listener | null = null;
 let speakingNow = false;
@@ -173,17 +236,73 @@ export function onSpeakingChange(fn: Listener | null) { listener = fn; }
 (globalThis as any).__dsTtsDone = (id?: string) => { if (!id || id === 'ds' + session) setSpeaking(false); };
 
 export function canSpeak(): boolean {
-  return !!(bridge as any)?.speak || (typeof speechSynthesis !== 'undefined' && typeof SpeechSynthesisUtterance !== 'undefined');
+  return !!nativeTts() || !!(bridge as any)?.speak || (typeof speechSynthesis !== 'undefined' && typeof SpeechSynthesisUtterance !== 'undefined');
 }
 
-/** Reads the text aloud with optional speech rate (0.75..1.5). Returns false when the device has no voice output. */
+let lastFailure: SpeakResult | null = null;
+/** True when the failed speak() call already told the user why (so the caller must not replace that toast). */
+export function speakFailureWasExplained(failure: SpeakResult | null): boolean {
+  if (!failure) return false;
+  if (failure.reason === 'no_offline_voice') return true;
+  return !!(failure.message && failure.message.trim()) && failure.reason !== 'empty';
+}
+
+/** Why the last speak() call did not start (e.g. no_offline_voice), or null. */
+export const lastSpeakFailure = () => lastFailure;
+
+function parseResult(raw: unknown): SpeakResult {
+  if (typeof raw !== 'string') return { ok: !!raw };
+  try { const o = JSON.parse(raw); return o && typeof o === 'object' ? o : { ok: false, reason: 'not_ready' }; }
+  catch { return { ok: false, reason: 'not_ready' }; }
+}
+
+/**
+ * Reads the text aloud with optional speech rate (0.75..1.5). Returns false when the device has no voice output.
+ * Inside the Android app only installed offline voices are used (never a cloud voice).
+ */
 export function speak(text: string, lang: string, rate = 1.0): boolean {
   stopSpeaking();
+  lastFailure = null;
   const formatted = formatTextForSpeech(text);
-  const parts = chunks(formatted);
-  if (!parts.length) return false;
+  const parts = chunks(formatted, nativeTts() ? 3400 : 1500);
+  if (!parts.length) { lastFailure = { ok: false, reason: 'empty' }; return false; }
   const id = ++session;
   const tag = bcp47(lang);
+  const native = nativeTts();
+  if (native) {
+    let res = parseResult((() => { try { return native.speak(parts.join(' '), tag, rate); } catch { return '{"ok":false,"reason":"not_ready"}'; } })());
+    if (!res.ok && res.reason === 'not_ready') {
+      // Engine still starting: retry once shortly, without blocking the UI.
+      setSpeaking(true);
+      setTimeout(() => {
+        if (id !== session) return;
+        res = parseResult((() => { try { return native.speak(parts.join(' '), tag, rate); } catch { return '{"ok":false,"reason":"not_ready"}'; } })());
+        if (!res.ok) { lastFailure = res; setSpeaking(false); toast(res.reason === 'no_offline_voice' ? noOfflineVoiceMessage(lang, res.message) : (res.message || 'Čitanje naglas trenutno nije dostupno.'), 7000); }
+      }, 1200);
+      return true;
+    }
+    if (!res.ok) {
+      lastFailure = res;
+      if (res.reason === 'no_offline_voice') toast(noOfflineVoiceMessage(lang, res.message), 8000);
+      else if (res.message) toast(res.message, 4000);
+      return false;
+    }
+    setSpeaking(true);
+    // The native side reports completion through window.__dsTtsDone only for the legacy bridge;
+    // poll the native speaking state so the button returns to "Čitaj naglas" when reading ends.
+    let seen = false;
+    let ticks = 0;
+    const poll = setInterval(() => {
+      if (id !== session) { clearInterval(poll); return; }
+      ticks++;
+      let on = true;
+      try { on = native.isSpeaking(); } catch { on = false; }
+      if (on) seen = true;
+      // The native call is queued on the UI thread, so ignore "not speaking" until reading has started (max ~3.5 s).
+      if (!on && (seen || ticks >= 5)) { clearInterval(poll); setSpeaking(false); }
+    }, 700);
+    return true;
+  }
   const br = bridge as any;
   if (br?.speakWithRate) {
     try { br.speakWithRate(JSON.stringify(parts), tag, 'ds' + id, rate); setSpeaking(true); return true; } catch { /* fall back */ }
@@ -193,7 +312,13 @@ export function speak(text: string, lang: string, rate = 1.0): boolean {
   }
   if (typeof speechSynthesis === 'undefined') return false;
   const voices = speechSynthesis.getVoices();
-  const voice = voices.find(v => v.lang.toLowerCase() === tag.toLowerCase()) || voices.find(v => v.lang.toLowerCase().startsWith(tag.slice(0, 2).toLowerCase()));
+  // Offline-only guard on the web too: use a local voice, never a network voice.
+  const voice = pickLocalWebVoice(voices, tag) || (['sr', 'hr', 'bs'].includes(lang) ? pickLocalWebVoice(voices, 'sr-RS') : null);
+  if (!voice && voices.length) {
+    lastFailure = { ok: false, reason: 'no_offline_voice' };
+    toast(noOfflineVoiceMessage(lang), 7000);
+    return false;
+  }
   parts.forEach((p, i) => {
     const u = new SpeechSynthesisUtterance(p);
     u.lang = tag;
@@ -223,6 +348,7 @@ export function stopSpeaking() {
   pausedNow = false;
   const br = bridge as any;
   try { br?.stopSpeaking?.(); } catch { /* */ }
+  try { nativeTts()?.stop(); } catch { /* */ }
   try { if (typeof speechSynthesis !== 'undefined') speechSynthesis.cancel(); } catch { /* */ }
   if (speakingNow) setSpeaking(false);
 }
@@ -243,17 +369,22 @@ export function openReadAloudBar(root: HTMLElement, getText: () => Promise<strin
     h('option', { value: '1.5' }, '1.5×'),
   ) as HTMLSelectElement;
 
-  const playBtn = h('button', { class: 'btn primary', 'data-testid': 'tts-play' }, '▶ Čitaj') as HTMLButtonElement;
+  const playBtn = h('button', { class: 'btn primary', 'data-testid': 'tts-play' }, '▶ Čitaj naglas') as HTMLButtonElement;
   const pauseBtn = h('button', { class: 'btn', 'data-testid': 'tts-pause', style: { display: 'none' } }, '⏸ Pauza') as HTMLButtonElement;
-  const stopBtn = h('button', { class: 'btn', 'data-testid': 'tts-stop' }, '⏹') as HTMLButtonElement;
+  const stopBtn = h('button', { class: 'btn', 'data-testid': 'tts-stop' }, '⏹ Zaustavi') as HTMLButtonElement;
 
   playBtn.onclick = async () => {
     const txt = (await getText()).trim();
     if (!txt) { toast('Nema teksta za čitanje na ovoj stranici.', 2500); return; }
     const chosen = langSel.value === 'auto' ? guessLang(txt, fallbackLang) : langSel.value;
     const rate = parseFloat(rateSel.value) || 1;
-    if (!canSpeak() || !speak(txt, chosen, rate)) {
+    if (!canSpeak()) {
       toast('Uređaj nema instaliran glas za čitanje naglas.', 3500);
+      return;
+    }
+    if (!speak(txt, chosen, rate)) {
+      // speak() already showed the detailed reason (e.g. the no_offline_voice download hint); do not overwrite it.
+      if (!speakFailureWasExplained(lastFailure)) toast('Uređaj nema instaliran glas za čitanje naglas.', 3500);
       return;
     }
     if (!bridge) pauseBtn.style.display = '';
