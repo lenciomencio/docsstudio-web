@@ -318,6 +318,7 @@ describe('Layout-preserving PDF translation', () => {
       expect(r.translated).toBe(4);
       const out = (await pdfPagesText(r.bytes)).map(p => p.text).join(' ');
       expect(out).toContain('Invoice number'); expect(out).toContain('Dear Sir or Madam'); expect(out).toContain('4711');
+      if (mode === 'overlay') { expect(out).not.toContain('Rechnungsnummer'); expect(out).not.toContain('Sehr geehrte'); }
       expect((await PDFDocument.load(r.bytes)).getPageCount()).toBe(2);
     }
     expect(translatedName('Brief.pdf')).toBe('Brief_translated');
