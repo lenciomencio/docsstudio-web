@@ -1599,7 +1599,7 @@ export function mount(root: HTMLElement, state: State, api: EditorApi) {
       area, empty,
       h('div', { class: 'row end', 'data-testid': 'ocr-offer-row', style: { display: 'none' } },
         h('button', { class: 'btn', 'data-testid': 'ocr-offer-btn', onclick: async () => { m.close(); const t = await import('./pdftools-ui'); t.ocrDialog(ctxRef()); } }, '🔠 ' + tr('ocr'))),
-      h('div', { class: 'row end' },
+      h('div', { class: 'row end copy-text-actions' },
         h('button', { class: 'btn', 'data-testid': 'copy-select', onclick: () => { area.focus(); area.select(); area.setSelectionRange(0, area.value.length); } }, tr('selectAll')),
         h('button', { class: 'btn', 'data-testid': 'share-page', onclick: () => shareTextOut(area.value) }, '📤 ' + tr('shareText')),
         h('button', { class: 'btn', 'data-testid': 'copy-page', onclick: () => copyToClipboard(area.value) }, tr('copyPage')),

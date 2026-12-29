@@ -219,6 +219,12 @@ html.android .topbar .lang-select { display: none; }
 .drawing .pdf-page .textLayer { pointer-events: none; -webkit-user-select: none; user-select: none; }
 .drawing .pdf-page .textLayer :is(span, br) { -webkit-user-select: none; user-select: none; }
 textarea.copy-text { width: 100%; min-height: 220px; font: inherit; -webkit-user-select: text; user-select: text; }
+.copy-text-actions { flex-wrap: wrap; min-width: 0; }
+.copy-text-actions > .btn { min-width: 0; max-width: 100%; white-space: normal; overflow-wrap: anywhere; text-align: center; }
+@media (max-width: 699px) {
+  .copy-text-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: stretch; gap: 8px; }
+  .copy-text-actions > .btn { padding: 8px 10px; }
+}
 
 /* ---- v1.4 PDF viewer bar, search, selection toolbar, tools ---- */
 .viewbar { display: flex; align-items: center; gap: 2px; padding: 3px 6px; overflow-x: auto; background: var(--panel); border-bottom: 1px solid var(--line); flex: none; scrollbar-width: none; }
