@@ -240,6 +240,13 @@ export function canSpeak(): boolean {
 }
 
 let lastFailure: SpeakResult | null = null;
+/** True when the failed speak() call already told the user why (so the caller must not replace that toast). */
+export function speakFailureWasExplained(failure: SpeakResult | null): boolean {
+  if (!failure) return false;
+  if (failure.reason === 'no_offline_voice') return true;
+  return !!(failure.message && failure.message.trim()) && failure.reason !== 'empty';
+}
+
 /** Why the last speak() call did not start (e.g. no_offline_voice), or null. */
 export const lastSpeakFailure = () => lastFailure;
 
@@ -371,8 +378,13 @@ export function openReadAloudBar(root: HTMLElement, getText: () => Promise<strin
     if (!txt) { toast('Nema teksta za čitanje na ovoj stranici.', 2500); return; }
     const chosen = langSel.value === 'auto' ? guessLang(txt, fallbackLang) : langSel.value;
     const rate = parseFloat(rateSel.value) || 1;
-    if (!canSpeak() || !speak(txt, chosen, rate)) {
+    if (!canSpeak()) {
       toast('Uređaj nema instaliran glas za čitanje naglas.', 3500);
+      return;
+    }
+    if (!speak(txt, chosen, rate)) {
+      // speak() already showed the detailed reason (e.g. the no_offline_voice download hint); do not overwrite it.
+      if (!speakFailureWasExplained(lastFailure)) toast('Uređaj nema instaliran glas za čitanje naglas.', 3500);
       return;
     }
     if (!bridge) pauseBtn.style.display = '';

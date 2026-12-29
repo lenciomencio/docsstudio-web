@@ -9,6 +9,7 @@ import { exportFile, safeName } from '../share';
 import { attachAiControls } from '../ai/panel';
 import { openInstantFormsModal } from '../core/forms';
 import { openReadAloudBar } from '../core/tts';
+import { visiblePageText, collectPaintedText, hiddenTextItems } from '../core/pdfVisibleText';
 import { openDeadlinesModal } from '../utils/deadlines';
 import { openBehoerdenModal } from '../utils/behoerden';
 import { t71 } from '../i18n71';
@@ -1357,6 +1358,60 @@ export function mount(root: HTMLElement, state: State, api: EditorApi) {
     const added = (state.annots[ref.key] ?? []).filter(a => a.kind === 'text').map(a => (a as any).text as string);
     return [out.trim(), ...added].filter(Boolean).join('\n');
   }
+  /**
+   * v7.2.12: text of one page as it is VISIBLE, for reading aloud. Overlay translations keep the
+   * original text hidden under painted covers; that hidden text is left out here (copying is unchanged).
+   */
+  async function pageSpeechText(i: number): Promise<string> {
+    await docsReady();
+    const ref = state.pages[i];
+    if (!ref || !docs[ref.src]) return '';
+    const page = await docs[ref.src].getPage(ref.index + 1);
+    let out = await visiblePageText(page, pdfjs.OPS, cleanText);
+    const ocr = ocrResults.get(ocrKeyOfRef(ref));
+    if (ocr && (!out.trim() || textQuality(out) !== 'ok')) out = ocrPlainText(ocr.words);
+    const added = (state.annots[ref.key] ?? []).filter(a => a.kind === 'text').map(a => (a as any).text as string);
+    return [out.trim(), ...added].filter(Boolean).join('\n');
+  }
+  /** Hidden (covered) text pieces of a page, cached, used to keep them out of read-aloud selections. */
+  const hiddenCache = new Map<string, string[]>();
+  async function hiddenStrings(i: number): Promise<string[]> {
+    const ref = state.pages[i];
+    if (!ref || !docs[ref.src]) return [];
+    const k = ref.src + ':' + ref.index;
+    const hit = hiddenCache.get(k);
+    if (hit) return hit;
+    let res: string[] = [];
+    try {
+      const page = await docs[ref.src].getPage(ref.index + 1);
+      const items = (await page.getTextContent()).items as any[];
+      const { runs } = collectPaintedText(await page.getOperatorList(), pdfjs.OPS);
+      const hid = hiddenTextItems(items, runs);
+      res = items.filter((it, j) => hid[j] && typeof it.str === 'string' && it.str.trim().length >= 2).map(it => cleanText(it.str).replace(/\s+/g, ' ').trim());
+    } catch { res = []; }
+    hiddenCache.set(k, res);
+    return res;
+  }
+  /**
+   * Selected text for reading aloud: the text layer also contains the hidden original text of an
+   * overlay translation, and a long-press selection can pick it up together with the visible text.
+   * Drop selected pieces that are hidden on the current page and not part of its visible text.
+   */
+  async function selectionForSpeech(): Promise<string> {
+    const sel = cleanText(window.getSelection()?.toString() ?? '').trim();
+    if (!sel) return '';
+    const i = currentPage();
+    const hidden = await hiddenStrings(i);
+    if (!hidden.length) return sel;
+    const visible = (await pageSpeechText(i)).replace(/\s+/g, ' ');
+    let out = sel.replace(/\s+/g, ' ');
+    for (const hstr of hidden) {
+      if (hstr.length < 2 || visible.includes(hstr)) continue;
+      if (out.includes(hstr)) out = out.split(hstr).join(' ');
+    }
+    out = out.replace(/\s+/g, ' ').trim();
+    return out || sel;
+  }
   async function copyToClipboard(text: string) {
     if (!text.trim()) { offerOcr(); return; }
     // Inside the Android app write straight to the Android clipboard (reliable in the WebView).
@@ -1411,11 +1466,11 @@ export function mount(root: HTMLElement, state: State, api: EditorApi) {
   /** `get` is asked again when Play is pressed, so reading starts at the page that is open then. */
   function readText(text: string, get: () => Promise<string> = async () => text) {
     if (!text.trim()) { offerOcr(); return; }
-    openReadAloudBar(root, async () => window.getSelection()?.toString().trim() || (await get()), getLang());
+    openReadAloudBar(root, async () => (await selectionForSpeech()) || (await get()), getLang());
   }
   async function toggleReadAloud() {
     if (isSpeaking()) { stopSpeaking(); return; }
-    const rest = async () => { const parts: string[] = []; for (let i = currentPage(); i < state.pages.length; i++) parts.push(await pageText(i)); return parts.join('\n\n'); };
+    const rest = async () => { const parts: string[] = []; for (let i = currentPage(); i < state.pages.length; i++) parts.push(await pageSpeechText(i)); return parts.join('\n\n'); };
     readText(await rest(), rest);
   }
   onSpeakingChange(on => { readBtn.textContent = on ? '⏹' : '🔊'; readBtn.title = on ? tr('stopReading') : tr('readAloud'); readBtn.classList.toggle('on', on); readerRead?.(on); });
@@ -1462,7 +1517,7 @@ export function mount(root: HTMLElement, state: State, api: EditorApi) {
     const out: HTMLElement[] = [];
     let empty = true;
     for (let i = 0; i < state.pages.length; i++) {
-      const paras = reflow(await pageText(i));
+      const paras = reflow(await pageSpeechText(i));
       if (paras.length) empty = false;
       if (state.pages.length > 1) out.push(h('div', { class: 'reader-page' }, tr('pageN', { n: i + 1 })));
       for (const p of paras) out.push(h('p', {}, p));
