@@ -1,6 +1,5 @@
-// Removes painted text from PDF page content streams. Overlay translation used to hide the
-// original with a rectangle; the glyphs stayed in the file, so they remained visible when the
-// cover missed and they still came out in text extraction. This rewrites the streams instead.
+// Removes painted text from PDF page content streams. Overlay translation deletes the source
+// glyphs here and draws the translation in their place. Nothing is painted over the old text.
 import {
   PDFArray, PDFDict, PDFDocument, PDFName, PDFNumber, PDFPage, PDFRawStream, PDFRef, PDFStream,
   decodePDFRawStream,
@@ -460,6 +459,157 @@ function concatContents(doc: PDFDocument, page: PDFPage): Uint8Array {
   let o = 0;
   for (const p of parts) { out.set(p, o); o += p.length; out[o++] = 10; }
   return out;
+}
+
+type Fill = { rgb: [number, number, number]; space: 'gray' | 'rgb' | 'cmyk' | 'other' };
+
+const BLACK: Fill = { rgb: [0, 0, 0], space: 'gray' };
+
+function cmykRgb(c: number, m: number, y: number, k: number): [number, number, number] {
+  return [(1 - c) * (1 - k), (1 - m) * (1 - k), (1 - y) * (1 - k)];
+}
+
+function spaceOf(doc: PDFDocument, resources: PDFDict | undefined, name: string): Fill['space'] {
+  const key = name.startsWith('/') ? name.slice(1) : name;
+  if (key === 'DeviceGray' || key === 'G') return 'gray';
+  if (key === 'DeviceRGB' || key === 'RGB') return 'rgb';
+  if (key === 'DeviceCMYK' || key === 'CMYK') return 'cmyk';
+  const spaces = resources?.lookupMaybe(PDFName.of('ColorSpace'), PDFDict);
+  const cs = spaces ? lookup(doc, spaces.get(PDFName.of(key))) : undefined;
+  const label = cs?.toString?.() ?? '';
+  if (/DeviceGray/.test(label)) return 'gray';
+  if (/DeviceRGB/.test(label)) return 'rgb';
+  if (/DeviceCMYK/.test(label)) return 'cmyk';
+  if (cs instanceof PDFArray && cs.size()) {
+    const kind = lookup(doc, cs.get(0))?.toString?.() ?? '';
+    if (/ICCBased/.test(kind) && cs.size() > 1) {
+      const icc = lookup(doc, cs.get(1));
+      const n = icc instanceof PDFRawStream || icc instanceof PDFStream ? num(lookup(doc, icc.dict.lookup(PDFName.of('N')))) : undefined;
+      if (n === 1) return 'gray';
+      if (n === 3) return 'rgb';
+      if (n === 4) return 'cmyk';
+    }
+    if (/CalGray/.test(kind)) return 'gray';
+    if (/CalRGB|Lab/.test(kind)) return 'rgb';
+  }
+  return 'other';
+}
+
+function fillFromOperands(space: Fill['space'], nums: number[]): Fill | null {
+  if (space === 'gray' && nums.length >= 1) return { rgb: [nums[0], nums[0], nums[0]], space };
+  if (space === 'rgb' && nums.length >= 3) return { rgb: [nums[0], nums[1], nums[2]], space };
+  if (space === 'cmyk' && nums.length >= 4) return { rgb: cmykRgb(nums[0], nums[1], nums[2], nums[3]), space };
+  if (nums.length === 1) return { rgb: [nums[0], nums[0], nums[0]], space: 'gray' };
+  if (nums.length === 3) return { rgb: [nums[0], nums[1], nums[2]], space: 'rgb' };
+  if (nums.length >= 4) return { rgb: cmykRgb(nums[0], nums[1], nums[2], nums[3]), space: 'cmyk' };
+  return null;
+}
+
+/**
+ * Fill colour and origin of each painted text show, read from the content stream.
+ * q/Q restore the colour, and Td/TD move the origin, so a later label is not given
+ * the colour of a gradient that was painted inside a saved graphics state.
+ */
+export function textFillColors(doc: PDFDocument, pageIndex: number): { x: number; y: number; color: [number, number, number] }[] {
+  const page = doc.getPage(pageIndex);
+  const raw = concatContents(doc, page);
+  if (!raw.length) return [];
+  const toks = tokenize(raw);
+  const resources = pageResources(page);
+  const fonts = new Map<string, FontInfo>();
+  const gs: GState = {
+    ctm: [...IDENT] as Mat, fontName: '', fontSize: 0, tc: 0, tw: 0, tz: 100, tl: 0, ts: 0, tr: 0,
+    tm: [...IDENT] as Mat, tlm: [...IDENT] as Mat,
+    font: { bytes: 1, widths: new Map(), dw: 500, missing: 500, wmode: 0, fontMatrix: 0.001 },
+  };
+  let fill: Fill = { ...BLACK, rgb: [...BLACK.rgb] as [number, number, number] };
+  const stack: { gs: GState; fill: Fill }[] = [];
+  const paints: { x: number; y: number; color: [number, number, number] }[] = [];
+  const fontOf = (name: string) => {
+    const key = name.startsWith('/') ? name.slice(1) : name;
+    if (!fonts.has(key)) fonts.set(key, loadFont(doc, resources, key));
+    return fonts.get(key)!;
+  };
+  const note = () => {
+    if (gs.tr === 3 || gs.tr === 7) return;
+    const [x, y] = apply(mul(gs.ctm, gs.tm), 0, gs.ts);
+    paints.push({ x, y, color: [...fill.rgb] as [number, number, number] });
+  };
+  const show = (bytes: Uint8Array) => {
+    note();
+    const adv = showAdvance(gs, bytes);
+    applyAdvance(gs, adv.tx, adv.ty);
+  };
+
+  let args: Tok[] = [];
+  for (const t of toks) {
+    if (t.k !== 'op') { args.push(t); continue; }
+    const op = t.raw;
+    const nums = () => args.filter(a => a.k === 'n').map(a => a.n ?? 0);
+    if (op === 'q') stack.push({ gs: cloneState(gs), fill: { rgb: [...fill.rgb] as [number, number, number], space: fill.space } });
+    else if (op === 'Q') {
+      const prev = stack.pop();
+      if (prev) { Object.assign(gs, prev.gs); fill = prev.fill; }
+    } else if (op === 'cm') {
+      const n = nums();
+      if (n.length >= 6) gs.ctm = mul(gs.ctm, [n[n.length - 6], n[n.length - 5], n[n.length - 4], n[n.length - 3], n[n.length - 2], n[n.length - 1]]);
+    } else if (op === 'g' && nums().length) { const v = nums().at(-1)!; fill = { rgb: [v, v, v], space: 'gray' }; }
+    else if (op === 'rg' && nums().length >= 3) { const n = nums(); fill = { rgb: [n.at(-3)!, n.at(-2)!, n.at(-1)!], space: 'rgb' }; }
+    else if (op === 'k' && nums().length >= 4) { const n = nums(); fill = { rgb: cmykRgb(n.at(-4)!, n.at(-3)!, n.at(-2)!, n.at(-1)!), space: 'cmyk' }; }
+    else if (op === 'cs') {
+      const name = [...args].reverse().find(a => a.k === 'name')?.raw ?? '';
+      const space = spaceOf(doc, resources, name);
+      fill = { rgb: space === 'cmyk' ? [0, 0, 0] : [0, 0, 0], space };
+    } else if (op === 'sc' || op === 'scn') {
+      const next = fillFromOperands(fill.space, nums());
+      if (next) fill = next;
+    } else if (op === 'BT') { gs.tm = [...IDENT] as Mat; gs.tlm = [...IDENT] as Mat; }
+    else if (op === 'Tf') {
+      const name = args.find(a => a.k === 'name')?.raw ?? '';
+      gs.fontName = name;
+      gs.fontSize = nums().at(-1) ?? 0;
+      gs.font = fontOf(name);
+    } else if (op === 'Tc') gs.tc = nums().at(-1) ?? 0;
+    else if (op === 'Tw') gs.tw = nums().at(-1) ?? 0;
+    else if (op === 'Tz') gs.tz = nums().at(-1) ?? 100;
+    else if (op === 'TL') gs.tl = nums().at(-1) ?? 0;
+    else if (op === 'Ts') gs.ts = nums().at(-1) ?? 0;
+    else if (op === 'Tr') gs.tr = nums().at(-1) ?? 0;
+    else if (op === 'Tm') {
+      const n = nums();
+      if (n.length >= 6) { gs.tm = [n.at(-6)!, n.at(-5)!, n.at(-4)!, n.at(-3)!, n.at(-2)!, n.at(-1)!]; gs.tlm = [...gs.tm] as Mat; }
+    } else if (op === 'Td' || op === 'TD') {
+      const n = nums();
+      const tx = n.at(-2) ?? 0, ty = n.at(-1) ?? 0;
+      if (op === 'TD') gs.tl = -ty;
+      moveText(gs, tx, ty);
+    } else if (op === 'T*') moveText(gs, 0, -gs.tl);
+    else if (op === 'Tj') {
+      const s = [...args].reverse().find(a => a.k === 's');
+      if (s?.s) show(s.s);
+    } else if (op === "'" || op === '"') {
+      if (op === '"') { const n = nums(); gs.tw = n.at(-2) ?? gs.tw; gs.tc = n.at(-1) ?? gs.tc; }
+      moveText(gs, 0, -gs.tl);
+      const s = [...args].reverse().find(a => a.k === 's');
+      if (s?.s) show(s.s);
+    } else if (op === 'TJ') {
+      const start = args.findIndex(a => a.raw === '[');
+      const items = start >= 0 ? args.slice(start + 1).filter(a => a.raw !== ']') : args;
+      let noted = false;
+      for (const it of items) {
+        if (it.k === 'n') {
+          const adv = tjNumberAdvance(gs, it.n ?? 0);
+          applyAdvance(gs, adv.tx, adv.ty);
+        } else if (it.k === 's' && it.s) {
+          if (!noted) { note(); noted = true; }
+          const adv = showAdvance(gs, it.s);
+          applyAdvance(gs, adv.tx, adv.ty);
+        }
+      }
+    }
+    args = [];
+  }
+  return paints;
 }
 
 /** Strip painted text whose glyphs intersect any of the boxes (PDF user space). Rewrites page content streams only; text inside Form XObjects invoked via Do is not stripped yet. */

@@ -1,8 +1,11 @@
 import { describe, it, expect } from 'vitest';
-import { PDFDocument, StandardFonts, degrees, rgb } from 'pdf-lib';
+import { PDFDocument, PDFDict, PDFHexString, PDFName, StandardFonts, beginText, degrees, endText, moveText, popGraphicsState, pushGraphicsState, rgb, setFillingRgbColor, setFontAndSize, setTextMatrix, showText } from 'pdf-lib';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { createCanvas } from '@napi-rs/canvas';
+import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs';
 import { parsePageRange, translatePdfLayout, readBlocks, translatePrompt, visibleTextItems } from '../src/core/pdfTranslate';
+import { textFillColors } from '../src/core/pdfStripText';
 import { pdfPagesText } from '../src/core/pdftext';
 
 function testFonts() {
@@ -11,6 +14,30 @@ function testFonts() {
     regular: new Uint8Array(readFileSync(resolve(dir, 'DejaVuSans.ttf'))),
     bold: new Uint8Array(readFileSync(resolve(dir, 'DejaVuSans-Bold.ttf'))),
   };
+}
+
+async function inkExtremes(bytes: Uint8Array, x: number, y: number, w: number, h: number): Promise<{ dark: number[]; light: number[] }> {
+  const pdf = await getDocument({ data: bytes.slice(), disableFontFace: true, verbosity: 0 }).promise;
+  const page = await pdf.getPage(1);
+  const vp = page.getViewport({ scale: 2 });
+  const canvas = createCanvas(Math.floor(vp.width), Math.floor(vp.height));
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  await page.render({ canvas: canvas as any, canvasContext: ctx as any, viewport: vp }).promise;
+  let dark = [255, 255, 255], light = [0, 0, 0], darkL = 999, lightL = -1;
+  const [x0, y1] = vp.convertToViewportPoint(x, y + h);
+  const [x1, y0] = vp.convertToViewportPoint(x + w, y - h * 0.3);
+  const left = Math.max(0, Math.floor(Math.min(x0, x1))), right = Math.min(canvas.width - 1, Math.ceil(Math.max(x0, x1)));
+  const top = Math.max(0, Math.floor(Math.min(y0, y1))), bot = Math.min(canvas.height - 1, Math.ceil(Math.max(y0, y1)));
+  for (let py = top; py <= bot; py++) for (let px = left; px <= right; px++) {
+    const p = [...ctx.getImageData(px, py, 1, 1).data].slice(0, 3);
+    const L = p[0] + p[1] + p[2];
+    if (L < darkL) { darkL = L; dark = p; }
+    if (L > lightL) { lightL = L; light = p; }
+  }
+  await pdf.loadingTask.destroy();
+  return { dark, light };
 }
 
 async function pageStream(bytes: Uint8Array): Promise<string> {
@@ -210,87 +237,127 @@ describe('overlay translation removes the source language', () => {
     expect(text).not.toContain('Deutsch (de)');
   });
 
-  it('does not paint a sampled box colour past the coloured region onto white', async () => {
+  it('removes note-box text without painting a cover past the coloured region', async () => {
     const d = await PDFDocument.create();
     const page = d.addPage([400, 300]);
     const font = await d.embedFont(StandardFonts.Helvetica);
     page.drawRectangle({ x: 40, y: 100, width: 140, height: 36, color: rgb(0.878, 0.969, 0.702) });
     page.drawText('Hinweistext der weit ueber den gruenen Kasten hinausgeht und im Rand weiterlaeuft', { x: 50, y: 114, size: 9, font });
-    const green: [number, number, number] = [0.878, 0.969, 0.702];
-    const r = await translatePdfLayout(await d.save(), {
+    const src = await d.save();
+    const before = await pageStream(src);
+    const r = await translatePdfLayout(src, {
       fonts: testFonts(),
       translate: async texts => texts.map(() => 'Napomena koja ostaje unutar okvira'),
-      sampleBg: async (_page, corners) => {
-        const x = (corners[0][0] + corners[1][0]) / 2;
-        return x < 180 ? green : [1, 1, 1];
-      },
     });
-    const loaded = await PDFDocument.load(r.bytes);
-    const { decodePDFRawStream, PDFRawStream, PDFArray } = await import('pdf-lib');
-    const parts: string[] = [];
-    const walk = (obj: any) => {
-      obj = loaded.context.lookup(obj);
-      if (obj instanceof PDFArray) { for (let i = 0; i < obj.size(); i++) walk(obj.get(i)); }
-      else if (obj instanceof PDFRawStream) parts.push(new TextDecoder('latin1').decode(decodePDFRawStream(obj).decode()));
-    };
-    walk(loaded.getPage(0).node.Contents());
-    const stream = parts.join('\n');
-    const greenRects = [...stream.matchAll(/0\.87\d* 0\.96\d* 0\.70\d* rg[\s\S]{0,160}?1 0 0 1 ([\d.]+) ([\d.]+) cm[\s\S]{0,80}?([\d.]+) ([\d.]+) l/g)];
-    const covers = greenRects.filter(m => Number(m[4]) < 20);
-    expect(covers.length).toBeGreaterThan(0);
-    for (const m of covers) {
-      const x = Number(m[1]), w = Number(m[3]);
-      expect(x + w).toBeLessThanOrEqual(181);
-    }
+    const stream = await pageStream(r.bytes);
+    expect((stream.match(/\bre\b/g) ?? []).length).toBe((before.match(/\bre\b/g) ?? []).length);
+    expect(stream).toMatch(/0\.87\d* 0\.96\d* 0\.70\d* rg/);
     const text = (await pdfPagesText(r.bytes))[0].text;
     expect(text).toContain('Napomena koja ostaje unutar okvira');
     expect(text).not.toContain('Hinweistext');
   });
 
-  it('paints the green cover behind a white title instead of sampling the title letters', async () => {
+  it('keeps a white title white and does not paint a cover behind it', async () => {
     const d = await PDFDocument.create();
     const page = d.addPage([400, 500]);
     page.drawRectangle({ x: 0, y: 0, width: 400, height: 500, color: rgb(0.55, 0.82, 0.18) });
     const font = await d.embedFont(StandardFonts.HelveticaBold);
     page.drawText('TNC 426', { x: 80, y: 300, size: 28, font, color: rgb(1, 1, 1) });
-    const green: [number, number, number] = [0.55, 0.82, 0.18];
-    const r = await translatePdfLayout(await d.save(), {
+    const src = await d.save();
+    const before = await pageStream(src);
+    const r = await translatePdfLayout(src, {
       fonts: testFonts(),
       translate: async texts => texts.map(() => 'TNC 426 prevod naslova'),
-      sampleBg: async (_page, corners) => {
-        const y0 = Math.min(corners[0][1], corners[1][1]), y1 = Math.max(corners[0][1], corners[1][1]);
-        const x = (corners[0][0] + corners[1][0]) / 2;
-        const inLine = y1 > 298 && y0 < 324;
-        const onLetter = inLine && x > 80 && x < 200 && Math.floor(x) % 4 < 2;
-        return onLetter ? [1, 1, 1] : green;
-      },
     });
     const stream = await pageStream(r.bytes);
-    expect(stream).toMatch(/0\.55\d* 0\.82\d* 0\.18\d* rg[\s\S]{0,90}?1 0 0 1 79\.4 294\.96 cm/);
-    expect(stream).not.toMatch(/1 1 1 rg[\s\S]{0,90}?1 0 0 1 79\.4 294\.96 cm/);
+    expect((stream.match(/\bre\b/g) ?? []).length).toBe((before.match(/\bre\b/g) ?? []).length);
+    expect(stream).toMatch(/1 1 1 rg/);
     const text = (await pdfPagesText(r.bytes))[0].text;
     expect(text).toContain('prevod');
     expect(text).toContain('naslova');
+    expect((await inkExtremes(r.bytes, 80, 300, 180, 28)).light[0]).toBeGreaterThan(245);
   });
 
-  it('does not paint grey ticks where an older translation overlaps the German text', async () => {
+  it('keeps a second white title line white when it is placed with Td', async () => {
+    const d = await PDFDocument.create();
+    const page = d.addPage([400, 500]);
+    page.drawRectangle({ x: 0, y: 0, width: 400, height: 500, color: rgb(0.55, 0.82, 0.18) });
+    const font = await d.embedFont(StandardFonts.HelveticaBold);
+    page.drawText(' ', { x: 8, y: 8, size: 4, font, color: rgb(1, 1, 1) });
+    const fonts = page.node.Resources()!.lookup(PDFName.of('Font'), PDFDict);
+    const fontKey = fonts.keys()[0];
+    page.pushOperators(
+      beginText(),
+      setFontAndSize(fontKey, 28),
+      setFillingRgbColor(1, 1, 1),
+      setTextMatrix(1, 0, 0, 1, 80, 320),
+      showText(PDFHexString.fromText('TNC 426')),
+      moveText(0, -34),
+      showText(PDFHexString.fromText('TNC 430')),
+      endText(),
+    );
+    const src = await d.save();
+    const loaded = await PDFDocument.load(src);
+    const paints = textFillColors(loaded, 0);
+    const second = paints.find(p => Math.abs(p.y - 286) < 1);
+    expect(second?.color).toEqual([1, 1, 1]);
+    const r = await translatePdfLayout(src, {
+      fonts: testFonts(),
+      translate: async texts => texts.map(t => t.includes('430') ? 'TNC 430 prevod' : t.includes('426') ? 'TNC 426 prevod' : t),
+    });
+    expect((await inkExtremes(r.bytes, 80, 286, 160, 28)).light[0]).toBeGreaterThan(245);
+  });
+
+  it('draws a tab label black when a saved near-white fill is restored before the text', async () => {
+    const d = await PDFDocument.create();
+    const page = d.addPage([400, 300]);
+    for (let i = 0; i < 36; i++) {
+      const t = i / 35;
+      page.drawRectangle({ x: 40 + i * 2, y: 172, width: 2.2, height: 18, color: rgb(0.55 + 0.4 * t, 0.82 + 0.15 * t, 0.18 + 0.7 * t) });
+    }
+    const font = await d.embedFont(StandardFonts.HelveticaBold);
+    page.drawText(' ', { x: 8, y: 8, size: 4, font });
+    const fonts = page.node.Resources()!.lookup(PDFName.of('Font'), PDFDict);
+    const fontKey = fonts.keys()[0];
+    page.pushOperators(
+      pushGraphicsState(),
+      setFillingRgbColor(0.996, 1, 0.996),
+      popGraphicsState(),
+      beginText(),
+      setFontAndSize(fontKey, 9),
+      setTextMatrix(1, 0, 0, 1, 48, 180),
+      showText(PDFHexString.fromText('MOD-Funktionen')),
+      endText(),
+    );
+    const src = await d.save();
+    const r = await translatePdfLayout(src, {
+      fonts: testFonts(),
+      translate: async texts => texts.map(t => /M\s*O\s*D/.test(t) ? 'MOD-funkcije' : t),
+    });
+    const stream = await pageStream(r.bytes);
+    expect((stream.match(/\bre\b/g) ?? []).length).toBe((await pageStream(src).then(s => (s.match(/\bre\b/g) ?? []).length)));
+    const ink = (await inkExtremes(r.bytes, 48, 180, 90, 12)).dark;
+    expect(ink[0] + ink[1] + ink[2]).toBeLessThan(80);
+    const text = (await pdfPagesText(r.bytes))[0].text;
+    expect(text).toContain('MOD-funkcije');
+    expect(text).not.toContain('MOD-Funktionen');
+  });
+
+  it('removes an older translation and the German text without painting grey ticks', async () => {
     const d = await PDFDocument.create();
     const page = d.addPage([400, 300]);
     const font = await d.embedFont(StandardFonts.Helvetica);
     page.drawText('Externer Zugriff', { x: 40, y: 200, size: 12, font });
     const loaded = await PDFDocument.load(await d.save());
     loaded.getPage(0).drawText('Spoljni pristup', { x: 40, y: 200, size: 12, font: await loaded.embedFont(StandardFonts.Helvetica) });
-    const r = await translatePdfLayout(await loaded.save(), {
+    const src = await loaded.save();
+    const before = await pageStream(src);
+    const r = await translatePdfLayout(src, {
       fonts: testFonts(),
       translate: async texts => texts.map(() => 'Vanjski pristup'),
-      sampleBg: async (_page, corners) => {
-        const y0 = Math.min(corners[0][1], corners[1][1]), y1 = Math.max(corners[0][1], corners[1][1]);
-        const x = (corners[0][0] + corners[1][0]) / 2;
-        const onLetter = y1 > 198 && y0 < 211 && x > 40 && x < 150 && Math.floor(x) % 4 < 2;
-        return onLetter ? [0.45, 0.45, 0.45] : [1, 1, 1];
-      },
     });
     const stream = await pageStream(r.bytes);
+    expect((stream.match(/\bre\b/g) ?? []).length).toBe((before.match(/\bre\b/g) ?? []).length);
     expect(stream).not.toMatch(/0\.45\d* 0\.45\d* 0\.45\d* rg/);
     const text = (await pdfPagesText(r.bytes))[0].text;
     expect(text).toContain('Vanjski pristup');
@@ -298,55 +365,68 @@ describe('overlay translation removes the source language', () => {
     expect(text).not.toContain('Spoljni pristup');
   });
 
-  it('covers a thin coloured header bar with the bar colour, not the white paper above it', async () => {
+  it('removes a thin header label and leaves the coloured bar unpainted', async () => {
     const d = await PDFDocument.create();
     const page = d.addPage([400, 300]);
     const font = await d.embedFont(StandardFonts.Helvetica);
     page.drawRectangle({ x: 40, y: 180, width: 220, height: 13, color: rgb(0.602, 0.902, 0) });
     page.drawText('TNC-Typ', { x: 48, y: 183, size: 9, font });
-    const green: [number, number, number] = [0.602, 0.902, 0];
-    const r = await translatePdfLayout(await d.save(), {
+    const src = await d.save();
+    const before = await pageStream(src);
+    const r = await translatePdfLayout(src, {
       fonts: testFonts(),
       translate: async texts => texts.map(() => 'TNC-tip'),
-      sampleBg: async (_page, corners) => {
-        const y0 = Math.min(corners[0][1], corners[1][1]), y1 = Math.max(corners[0][1], corners[1][1]);
-        const x = (corners[0][0] + corners[1][0]) / 2;
-        const insideBar = y0 >= 180 && y1 <= 193;
-        if (!insideBar) return [1, 1, 1];
-        const onLetter = x > 48 && x < 90 && Math.floor(x) % 3 === 0;
-        return onLetter ? [0, 0, 0] : green;
-      },
     });
     const stream = await pageStream(r.bytes);
-    expect(stream).toMatch(/0\.60\d* 0\.90\d* 0(?:\.0+)? rg[\s\S]{0,120}?1 0 0 1 47\./);
+    expect((stream.match(/\bre\b/g) ?? []).length).toBe((before.match(/\bre\b/g) ?? []).length);
+    expect(stream).toMatch(/0\.60\d* 0\.90\d* 0(?:\.0+)? rg/);
     expect(stream).not.toMatch(/1 1 1 rg[\s\S]{0,120}?1 0 0 1 47\./);
     const text = (await pdfPagesText(r.bytes))[0].text;
     expect(text).toContain('TNC-tip');
     expect(text).not.toContain('TNC-Typ');
   });
 
-  it('does not paint letter ink over a gradient behind the text', async () => {
+  it('does not paint a rectangle over a gradient behind replaced text', async () => {
     const d = await PDFDocument.create();
     const page = d.addPage([400, 300]);
     const font = await d.embedFont(StandardFonts.HelveticaBold);
     page.drawText('Einfuehrung', { x: 48, y: 180, size: 12, font });
-    const r = await translatePdfLayout(await d.save(), {
+    const src = await d.save();
+    const before = await pageStream(src);
+    const r = await translatePdfLayout(src, {
       fonts: testFonts(),
       translate: async texts => texts.map(() => 'Uvod'),
-      sampleBg: async (_page, corners) => {
-        const x = (corners[0][0] + corners[1][0]) / 2;
-        const y0 = Math.min(corners[0][1], corners[1][1]), y1 = Math.max(corners[0][1], corners[1][1]);
-        const onLetter = y1 > 180 && y0 < 192 && x > 48 && x < 130 && Math.floor(x) % 8 < 5;
-        if (onLetter) return [0, 0, 0];
-        const t = Math.max(0, Math.min(1, (x - 48) / 40));
-        return [0.81 + 0.18 * t, 0.91 + 0.08 * t, 0.71 + 0.28 * t];
-      },
     });
     const stream = await pageStream(r.bytes);
+    expect((stream.match(/\bre\b/g) ?? []).length).toBe((before.match(/\bre\b/g) ?? []).length);
     expect(stream).not.toMatch(/0 0 0 rg[\s\S]{0,80}?1 0 0 1 47\./);
     const text = (await pdfPagesText(r.bytes))[0].text;
     expect(text).toContain('Uvod');
     expect(text).not.toContain('Einfuehrung');
+  });
+
+  it('does not cover a gradient index tab with a black rectangle', async () => {
+    const d = await PDFDocument.create();
+    const page = d.addPage([400, 300]);
+    for (let i = 0; i < 36; i++) {
+      const t = i / 35;
+      page.drawRectangle({ x: 40 + i * 2, y: 172, width: 2.2, height: 18, color: rgb(0.55 + 0.4 * t, 0.82 + 0.15 * t, 0.18 + 0.7 * t) });
+    }
+    const font = await d.embedFont(StandardFonts.HelveticaBold);
+    page.drawText('MOD-Funktionen', { x: 48, y: 180, size: 9, font, color: rgb(1, 1, 1) });
+    const src = await d.save();
+    const before = await pageStream(src);
+    const r = await translatePdfLayout(src, {
+      fonts: testFonts(),
+      translate: async texts => texts.map(() => 'MOD-funkcije'),
+    });
+    const stream = await pageStream(r.bytes);
+    expect((stream.match(/\bre\b/g) ?? []).length).toBe((before.match(/\bre\b/g) ?? []).length);
+    expect(stream).not.toMatch(/0 0 0 rg[\s\S]{0,90}?1 0 0 1 47\./);
+    expect(stream).toMatch(/1 1 1 rg/);
+    const text = (await pdfPagesText(r.bytes))[0].text;
+    expect(text).toContain('MOD-funkcije');
+    expect(text).not.toContain('MOD-Funktionen');
   });
 
   it('asks for Serbian ijekavian Latin and rejects ekavian and Croatian-only wording', () => {
@@ -512,11 +592,8 @@ describe('overlay translation removes the source language', () => {
     const text = (await pdfPagesText(r.bytes))[0].text;
     expect(text).toContain('Uspravni naslov');
     expect(text).not.toContain('Senkrechter Titel');
-    // For 90° rotation, at(u, v - 0.18*size) shifts +x (perpendicular to baseline), not +y!
-    // Line origin is (100, 120) => u = 120, v = -100; pad = 0.6 => run.u = 119.4, v' = -100 - 2.52 = -102.52
-    // at(119.4, -102.52) = [102.52, 119.4]
     const stream = await pageStream(r.bytes);
-    expect(stream).toMatch(/1 0 0 1 102\.5\d* 119\.4 cm/);
+    expect(stream).not.toMatch(/\bre\b[\s\S]{0,40}?102\.5/);
 
     // Verify rotated itemMetrics detects overlap for two 90° items stacked at the same position
     const rotOverlap = visibleTextItems([
@@ -525,94 +602,6 @@ describe('overlay translation removes the source language', () => {
     ]);
     expect(rotOverlap.visible.map(i => i.str)).toEqual(['New vertical']);
     expect(rotOverlap.hidden.map(i => i.str)).toEqual(['Old vertical']);
-  });
-
-  it('stabilizes initial paper colour in coverRuns when left edge hits a dark table border', async () => {
-    const d = await PDFDocument.create();
-    const page = d.addPage([400, 300]);
-    const font = await d.embedFont(StandardFonts.Helvetica);
-    page.drawText('Tabellenzelle', { x: 60, y: 180, size: 12, font });
-    const r = await translatePdfLayout(await d.save(), {
-      fonts: testFonts(),
-      translate: async texts => texts.map(() => 'Celija tabele'),
-      sampleBg: async (_page, corners) => {
-        const x = (corners[0][0] + corners[1][0]) / 2;
-        // Dark vertical table border sits right at x = 59..59.8 (hitting probes[0] and the near-left bg probe)
-        if (x >= 58.8 && x <= 59.8) return [0, 0, 0];
-        return [1, 1, 1];
-      },
-    });
-    const stream = await pageStream(r.bytes);
-    expect(stream).not.toMatch(/0 0 0 rg[\s\S]{0,80}?1 0 0 1 59\.4/);
-    expect(stream).toMatch(/1 1 1 rg[\s\S]{0,80}?1 0 0 1 59\.4/);
-  });
-
-  it('caches a single getImageData call per page in makeBgSampler()', async () => {
-    const { makeBgSampler } = await import('../src/utils/translateUi');
-    const prevDoc = (globalThis as any).document;
-    let getImageDataCalls = 0;
-    const width = 40, height = 40;
-    const makePixels = (bg: [number, number, number]) => {
-      const data = new Uint8ClampedArray(width * height * 4);
-      for (let i = 0; i < width * height; i++) {
-        // 1 in 6 pixels is dark glyph ink, rest is paper
-        const ink = i % 6 === 0;
-        data[i * 4] = ink ? 10 : bg[0];
-        data[i * 4 + 1] = ink ? 10 : bg[1];
-        data[i * 4 + 2] = ink ? 10 : bg[2];
-        data[i * 4 + 3] = 255;
-      }
-      return data;
-    };
-    const pageColors: Record<number, [number, number, number]> = {
-      1: [240, 240, 200],
-      2: [200, 230, 250],
-    };
-    let activePage = 1;
-    (globalThis as any).document = {
-      createElement: () => ({
-        width,
-        height,
-        getContext: () => ({
-          fillStyle: '',
-          fillRect: () => {},
-          getImageData: (_x: number, _y: number, w: number, h: number) => {
-            getImageDataCalls++;
-            expect(w).toBe(width);
-            expect(h).toBe(height);
-            return { data: makePixels(pageColors[activePage]) };
-          },
-        }),
-      }),
-    };
-    try {
-      const fakeDoc = {
-        getPage: async (n: number) => {
-          activePage = n;
-          return {
-            getViewport: () => ({
-              width,
-              height,
-              convertToViewportPoint: (x: number, y: number) => [x, y],
-            }),
-            render: () => ({ promise: Promise.resolve() }),
-          };
-        },
-      };
-      const sampler = makeBgSampler(fakeDoc);
-      const c1 = await sampler(1, [[5, 5], [20, 20]]);
-      const c2 = await sampler(1, [[10, 10], [25, 25]]);
-      const c3 = await sampler(1, [[12, 8], [30, 18]]);
-      expect(getImageDataCalls).toBe(1);
-      expect(c1![0]).toBeCloseTo(240 / 255, 2);
-      expect(c2![2]).toBeCloseTo(200 / 255, 2);
-      expect(c3![1]).toBeCloseTo(240 / 255, 2);
-      const p2 = await sampler(2, [[5, 5], [20, 20]]);
-      expect(getImageDataCalls).toBe(2);
-      expect(p2![2]).toBeCloseTo(250 / 255, 2);
-    } finally {
-      (globalThis as any).document = prevDoc;
-    }
   });
 
   it('does not apply Serbian prompt rules to other Cyrillic or Latin languages', () => {

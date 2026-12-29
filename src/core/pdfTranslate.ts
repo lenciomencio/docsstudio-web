@@ -5,25 +5,117 @@ import { PDFDocument, PDFFont, PDFPage, degrees, rgb } from 'pdf-lib';
 import fontkit from '@pdf-lib/fontkit';
 import { openPdf, pdfjsLib } from './pdftext';
 import { hasRTL, embedRtlFont, drawRtlText, rtlWidth, type RtlFont } from './rtltext';
-import { stripTextInBoxes, type StripBox } from './pdfStripText';
+import { stripTextInBoxes, textFillColors, type StripBox } from './pdfStripText';
 import type { PdfFonts } from './docmodel';
 
 export const MIN_FONT_PT = 6;
 export interface TLine { u: number; v: number; w: number; text: string }
-export interface TBlock { page: number; angle: number; size: number; bold: boolean; lines: TLine[]; text: string; strip?: StripBox[]; paint?: number }
+export interface TBlock { page: number; angle: number; size: number; bold: boolean; lines: TLine[]; text: string; strip?: StripBox[]; paint?: number; color?: [number, number, number] }
 export interface Overflow { page: number; original: string; translated: string }
 export interface TranslateResult { bytes: Uint8Array; pages: number; blocks: number; translated: number; overflow: Overflow[]; pagesWithoutText: number[] }
 /** Returns one translation per input text, in the same order. */
 export type Translator = (texts: string[]) => Promise<string[]>;
-/** Optional: colour of the paper behind a box, so coloured table cells keep their background. */
-export type BgSampler = (page: number, corners: [number, number][]) => Promise<[number, number, number] | null>;
-
 const translatable = (s: string) => {
   const letters = (s.match(/\p{L}/gu) ?? []).length;
   return letters >= 2 && !/^\s*(?:https?:\/\/|www\.)\S+\s*$|^\s*\S+@\S+\s*$|^\s*[A-Z]{2}\d{2}[\d\s]{10,}\s*$/.test(s);
 };
 
-type TextItem = { str: string; transform: number[]; width: number; bold?: boolean; paint?: number };
+type TextItem = { str: string; transform: number[]; width: number; bold?: boolean; paint?: number; color?: [number, number, number] };
+const INK: [number, number, number] = [0.07, 0.07, 0.09];
+const colorDist = (a: [number, number, number], b: [number, number, number]) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+const sameInk = (a: [number, number, number], b: [number, number, number]) => colorDist(a, b) < 0.12;
+
+/** Match each text item to the fill colour recorded at its origin in the content stream. */
+function withStreamColors<T extends TextItem>(items: T[], paints: { x: number; y: number; color: [number, number, number] }[]): T[] {
+  if (!paints.length) return items;
+  return items.map(it => {
+    const ix = it.transform?.[4] ?? 0, iy = it.transform?.[5] ?? 0;
+    let best = paints[0], bestD = Infinity;
+    for (const p of paints) {
+      const d = Math.abs(p.x - ix) + Math.abs(p.y - iy);
+      if (d < bestD) { bestD = d; best = p; }
+    }
+    return bestD < 1.5 ? { ...it, color: best.color } : it;
+  });
+}
+
+async function renderPagePixels(page: any, scale: number): Promise<{ ctx: any; vp: any; width: number; height: number } | null> {
+  try {
+    const vp = page.getViewport({ scale });
+    const width = Math.max(1, Math.floor(vp.width)), height = Math.max(1, Math.floor(vp.height));
+    let canvas: any;
+    if (typeof document !== 'undefined') {
+      canvas = document.createElement('canvas');
+      canvas.width = width; canvas.height = height;
+    } else {
+      const load = new Function('s', 'return import(s)') as (s: string) => Promise<any>;
+      const { createCanvas } = await load('@napi-rs/canvas');
+      canvas = createCanvas(width, height);
+    }
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return null;
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0, 0, width, height);
+    await page.render({ canvas, canvasContext: ctx, viewport: vp }).promise;
+    return { ctx, vp, width, height };
+  } catch { return null; }
+}
+
+/** Ink colour of the glyphs as painted on the page. The operator list can report the wrong fill after Q. */
+function renderedInk(view: { ctx: any; vp: any; width: number; height: number }, it: TextItem): [number, number, number] | null {
+  const tr = it.transform ?? [];
+  const size = Math.hypot(tr[2] ?? 0, tr[3] ?? 0) || Math.hypot(tr[0] ?? 0, tr[1] ?? 0) || 1;
+  const along = Math.hypot(tr[0] ?? 0, tr[1] ?? 0) || 1;
+  const ux = (tr[0] ?? 1) / along, uy = (tr[1] ?? 0) / along;
+  const vx = (tr[2] ?? 0) / size, vy = (tr[3] ?? size) / size;
+  const width = Math.max(it.width || 0, size * 0.4);
+  const pixels: [number, number, number][] = [];
+  const stepsX = Math.max(6, Math.min(48, Math.round(width * 1.5)));
+  const stepsY = Math.max(5, Math.min(18, Math.round(size * 1.4)));
+  for (let iy = 0; iy <= stepsY; iy++) {
+    for (let ix = 0; ix <= stepsX; ix++) {
+      const u = (ix / stepsX) * width;
+      const v = -size * 0.22 + (iy / stepsY) * size * 0.95;
+      const px = (tr[4] ?? 0) + ux * u + vx * v;
+      const py = (tr[5] ?? 0) + uy * u + vy * v;
+      const [cx, cy] = view.vp.convertToViewportPoint(px, py);
+      const x = Math.round(cx), y = Math.round(cy);
+      if (x < 0 || y < 0 || x >= view.width || y >= view.height) continue;
+      const p = view.ctx.getImageData(x, y, 1, 1).data;
+      pixels.push([p[0] / 255, p[1] / 255, p[2] / 255]);
+    }
+  }
+  if (pixels.length < 8) return null;
+  const counts = new Map<string, number>();
+  for (const p of pixels) {
+    const key = p.map(v => Math.round(v * 10)).join(',');
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  let modeKey = '', modeN = 0;
+  for (const [k, n] of counts) if (n > modeN) { modeN = n; modeKey = k; }
+  const mode = modeKey.split(',').map(v => Number(v) / 10) as [number, number, number];
+  const far = pixels.filter(p => colorDist(p, mode) > 0.28).sort((a, b) => colorDist(b, mode) - colorDist(a, mode));
+  if (far.length < 4) return null;
+  const extreme = far[0];
+  const core = far.filter(p => colorDist(p, extreme) < 0.12);
+  const ink = [0, 1, 2].map(i => core.reduce((s, p) => s + p[i], 0) / core.length) as [number, number, number];
+  if (ink[0] < 0.08 && ink[1] < 0.08 && ink[2] < 0.08) return [0, 0, 0];
+  if (ink[0] > 0.94 && ink[1] > 0.94 && ink[2] > 0.94) return [1, 1, 1];
+  return ink;
+}
+
+/** Keep the stream fill when the rendered glyphs agree; otherwise use the colour that was actually painted. */
+async function withRenderedColors<T extends TextItem>(page: any, items: T[]): Promise<T[]> {
+  const view = await renderPagePixels(page, 2);
+  if (!view) return items;
+  return items.map(it => {
+    if (!it.str?.trim()) return it;
+    const ink = renderedInk(view, it);
+    if (!ink) return it;
+    if (!it.color || colorDist(it.color, ink) > 0.35) return { ...it, color: ink };
+    return it;
+  });
+}
 const itemMetrics = (it: TextItem) => {
   const [a, b, c, d, e, f] = it.transform;
   const size = Math.hypot(c, d) || Math.hypot(a, b) || 1;
@@ -154,24 +246,24 @@ const attachStripBoxes = (blocks: TBlock[], hidden: TextItem[]) => {
 };
 
 /** Groups the text items of one page into blocks. Coordinates are in a frame rotated with the text (u along, v up). */
-export function groupBlocks(items: { str: string; transform: number[]; width: number; bold?: boolean; paint?: number }[], page: number): TBlock[] {
-  type Seg = TLine & { size: number; angle: number; bold: boolean; paint: number };
+export function groupBlocks(items: { str: string; transform: number[]; width: number; bold?: boolean; paint?: number; color?: [number, number, number] }[], page: number): TBlock[] {
+  type Seg = TLine & { size: number; angle: number; bold: boolean; paint: number; color: [number, number, number] };
   const segs: Seg[] = [];
   const src = items.filter(i => i.str?.trim()).map((i, idx) => {
     const [a, b, , , e, f] = i.transform;
     const th = Math.atan2(b, a);
     const c = Math.cos(th), s = Math.sin(th);
-    return { str: i.str, w: i.width, size: Math.hypot(i.transform[2], i.transform[3]) || Math.hypot(a, b), angle: Math.round((th * 180) / Math.PI * 10) / 10, u: e * c + f * s, v: -e * s + f * c, bold: !!i.bold, paint: i.paint ?? idx };
+    return { str: i.str, w: i.width, size: Math.hypot(i.transform[2], i.transform[3]) || Math.hypot(a, b), angle: Math.round((th * 180) / Math.PI * 10) / 10, u: e * c + f * s, v: -e * s + f * c, bold: !!i.bold, paint: i.paint ?? idx, color: i.color ?? INK };
   }).sort((x, y) => x.angle - y.angle || (Math.abs(y.v - x.v) > 1.5 ? y.v - x.v : x.u - y.u));
   for (const it of src) {
     const last = segs[segs.length - 1];
     const gap = last ? it.u - (last.u + last.w) : 0;
     // wide word gaps of justified text: only when the sentence clearly runs on, so table columns stay apart
     const runsOn = !!last && last.bold === it.bold && Math.abs(last.size - it.size) < 0.3 && /[\p{L},]\s*$/u.test(last.text) && /^\s*\p{Ll}/u.test(it.str);
-    if (last && last.angle === it.angle && Math.abs(last.v - it.v) <= Math.max(1.5, it.size * 0.3) && Math.abs(last.size - it.size) < it.size * 0.35 && gap > -it.size && gap < it.size * (runsOn ? 1.8 : 1.1)) {
+    if (last && last.angle === it.angle && sameInk(last.color, it.color) && Math.abs(last.v - it.v) <= Math.max(1.5, it.size * 0.3) && Math.abs(last.size - it.size) < it.size * 0.35 && gap > -it.size && gap < it.size * (runsOn ? 1.8 : 1.1)) {
       last.text += (gap > it.size * 0.15 && !/\s$/.test(last.text) && !/^\s/.test(it.str) ? ' ' : '') + it.str;
       last.w = it.u + it.w - last.u;
-    } else segs.push({ text: it.str, u: it.u, v: it.v, w: it.w, size: it.size, angle: it.angle, bold: it.bold, paint: it.paint });
+    } else segs.push({ text: it.str, u: it.u, v: it.v, w: it.w, size: it.size, angle: it.angle, bold: it.bold, paint: it.paint, color: it.color });
   }
   const blocks: TBlock[] = [];
   for (const s of segs) {
@@ -179,12 +271,12 @@ export function groupBlocks(items: { str: string; transform: number[]; width: nu
     const b = blocks.find(k => {
       const p = k.lines[k.lines.length - 1];
       const dv = p.v - s.v;
-      return k.angle === s.angle && k.bold === s.bold && Math.abs(k.size - s.size) < 0.6 && Math.abs(k.lines[0].u - s.u) < s.size * 0.6 && dv > s.size * 0.7 && dv < s.size * 1.8
+      return k.angle === s.angle && k.bold === s.bold && sameInk(k.color ?? INK, s.color) && Math.abs(k.size - s.size) < 0.6 && Math.abs(k.lines[0].u - s.u) < s.size * 0.6 && dv > s.size * 0.7 && dv < s.size * 1.8
         && s.paint >= (k.paint ?? 0)
         && (/^\p{Ll}/u.test(s.text.trim()) || (p.text.trim().length >= 45 && !/[:]$/.test(p.text.trim())));
     });
     const line = { u: s.u, v: s.v, w: s.w, text: s.text };
-    if (b) { b.lines.push(line); b.paint = Math.max(b.paint ?? 0, s.paint); } else blocks.push({ page, angle: s.angle, size: s.size, bold: s.bold, lines: [line], text: '', paint: s.paint });
+    if (b) { b.lines.push(line); b.paint = Math.max(b.paint ?? 0, s.paint); } else blocks.push({ page, angle: s.angle, size: s.size, bold: s.bold, lines: [line], text: '', paint: s.paint, color: s.color });
   }
   for (const b of blocks) b.text = b.lines.reduce((t, l) => (/\p{L}-$/u.test(t) && /^\p{Ll}/u.test(l.text.trim()) ? t.slice(0, -1) + l.text.trim() : (t ? t + ' ' : '') + l.text.trim()), '').replace(/\s+/g, ' ').trim();
   return blocks;
@@ -250,6 +342,8 @@ export function formatPages(pages: number[], dash = '–'): string {
 
 export async function readBlocks(bytes: Uint8Array, pageNums?: number[]): Promise<{ blocks: TBlock[]; pages: number; pagesWithoutText: number[] }> {
   const doc = await openPdf(bytes);
+  let colorDoc: PDFDocument | null = null;
+  try { colorDoc = await PDFDocument.load(bytes, { ignoreEncryption: true, updateMetadata: false }); } catch { colorDoc = null; }
   const blocks: TBlock[] = [];
   const none: number[] = [];
   const pages = doc.numPages;
@@ -266,7 +360,10 @@ export async function readBlocks(bytes: Uint8Array, pageNums?: number[]): Promis
         ops = await page.getOperatorList();
         for (const it of tc.items) if (it.fontName && !bold.has(it.fontName) && page.commonObjs.has(it.fontName)) { const f = page.commonObjs.get(it.fontName); bold.set(it.fontName, !!f?.bold || /bold|black|heavy/i.test(f?.name ?? '')); }
       } catch { /* bold stays unknown */ }
-      const items: TextItem[] = await withoutInvisibleText(ops, tc.items.map((i: any, paint: number) => ({ ...i, bold: bold.get(i.fontName), paint })));
+      const visibleItems = await withoutInvisibleText(ops, tc.items.map((i: any, paint: number) => ({ ...i, bold: bold.get(i.fontName), paint }))) as TextItem[];
+      let paints: { x: number; y: number; color: [number, number, number] }[] = [];
+      try { if (colorDoc) paints = textFillColors(colorDoc, n - 1); } catch { paints = []; }
+      const items: TextItem[] = await withRenderedColors(page, withStreamColors(visibleItems, paints));
       const { visible, hidden } = visibleTextItems(items);
       const b = groupBlocks(visible, n);
       attachStripBoxes(b, hidden);
@@ -307,80 +404,7 @@ export function fitText(text: string, width: number, height: number, size: numbe
   }
 }
 
-/** Split a cover strip wherever the paper behind the glyphs changes, so a box colour is not painted onto the margin. */
-async function coverRuns(
-  sampleBg: BgSampler | undefined,
-  page: number,
-  left: number,
-  right: number,
-  v: number,
-  size: number,
-  at: (u: number, v: number) => [number, number],
-  fallback: [number, number, number],
-): Promise<{ u: number; w: number; color: [number, number, number] }[]> {
-  if (!sampleBg || right - left < 1) return [{ u: left, w: Math.max(0, right - left), color: fallback }];
-  // Stay inside the line. A thin coloured bar can have white paper immediately above and below it.
-  const y0 = v + size * 0.12, y1 = v + size * 0.62;
-  const probe = async (u: number) =>
-    (await sampleBg(page, [at(u - 0.4, y0), at(u + 0.4, y1)]).catch(() => null)) ?? fallback;
-  const probes: { u: number; c: [number, number, number] }[] = [];
-  for (let u = left; u < right; u += 1) probes.push({ u, c: await probe(u) });
-  probes.push({ u: right, c: await probe(right) });
-
-  const dist = (a: [number, number, number], b: [number, number, number]) =>
-    Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1]) + Math.abs(a[2] - b[2]);
-  const look = Math.max(14, Math.round(size * 1.5));
-  // A gradient can drift while a letter is under the probe, so the gap after the letter
-  // is allowed to differ a little from the gap before it. A real edge, such as a note box onto white, differs more.
-  const returnsTo = (from: number, color: [number, number, number]) => {
-    const end = Math.min(probes.length, from + look);
-    for (let i = from; i < end; i++) if (dist(probes[i].c, color) < 0.30) return true;
-    return false;
-  };
-
-  // Track the paper in the gaps. A letter is a sudden jump; the gap colour returns after it.
-  // A gradient drifts slowly, so the cover follows it instead of treating the drift as a new colour.
-  const initialPaper = (): [number, number, number] => {
-    if (dist(probes[0].c, fallback) < 0.30) return probes[0].c;
-    const win = Math.min(probes.length, look);
-    for (let i = 1; i < win; i++) if (dist(probes[i].c, fallback) < 0.30) return probes[i].c;
-    const clusters: { rep: [number, number, number]; count: number }[] = [];
-    for (let i = 0; i < win; i++) {
-      const hit = clusters.find(cl => dist(cl.rep, probes[i].c) < 0.30);
-      if (hit) hit.count++;
-      else clusters.push({ rep: probes[i].c, count: 1 });
-    }
-    clusters.sort((a, b) => b.count - a.count);
-    return clusters[0]?.rep ?? probes[0].c;
-  };
-  const runs: { u: number; w: number; color: [number, number, number] }[] = [];
-  let start = left;
-  let paper = initialPaper();
-  let runColor = paper;
-  for (let i = 1; i < probes.length; i++) {
-    const c = probes[i].c;
-    if (dist(c, paper) < 0.30) {
-      paper = c;
-    } else if (returnsTo(i + 1, paper)) {
-      continue; // letter stroke; keep the paper colour from the gap before it
-    } else {
-      runs.push({ u: start, w: probes[i].u - start, color: runColor });
-      start = probes[i].u;
-      paper = c;
-      runColor = c;
-      continue;
-    }
-    if (dist(paper, runColor) > 0.08) {
-      runs.push({ u: start, w: probes[i].u - start, color: runColor });
-      start = probes[i].u;
-      runColor = paper;
-    }
-  }
-  runs.push({ u: start, w: right - start, color: runColor });
-  return runs.filter(r => r.w > 0.2);
-}
-
-export async function translatePdfLayout(input: Uint8Array, o: { translate: Translator; fonts: PdfFonts; mode?: 'overlay' | 'bilingual'; sampleBg?: BgSampler; onProgress?: (done: number, total: number) => void; annexTitle?: string; pages?: number[] }): Promise<TranslateResult> {
+export async function translatePdfLayout(input: Uint8Array, o: { translate: Translator; fonts: PdfFonts; mode?: 'overlay' | 'bilingual'; onProgress?: (done: number, total: number) => void; annexTitle?: string; pages?: number[] }): Promise<TranslateResult> {
   if (o.pages && !o.pages.length) throw new Error('NO_PAGES');
   const original = input.slice(); // private copy: nothing below can reach the caller's bytes
   const { blocks, pages, pagesWithoutText } = await readBlocks(original, o.pages);
@@ -419,15 +443,22 @@ export async function translatePdfLayout(input: Uint8Array, o: { translate: Tran
     const u0 = Math.min(...b.lines.map(l => l.u)), u1 = Math.max(...b.lines.map(l => l.u + l.w));
     const top = b.lines[0].v, bot = b.lines[b.lines.length - 1].v;
     const peers = blocks.filter(x => x !== b && x.page === b.page && x.angle === b.angle);
-    // room to the right ends at the next block in the same rows, otherwise at the widest text of the page
-    let right = Math.max(u1, ...peers.map(p => Math.max(...p.lines.map(l => l.u + l.w))));
+    // Keep the translation inside the source block. A short line must not run across the page.
+    let right = u1;
     for (const p of peers) for (const l of p.lines) if (l.u >= u1 - 0.5 && l.v <= top + b.size && l.v >= bot - b.size) right = Math.min(right, l.u - b.size * 0.4);
     right = Math.max(right, u1);
     // room below ends at the next block underneath; one extra line at most
     let floor = bot - b.size * LEAD;
     for (const p of peers) for (const l of p.lines) if (l.v < bot - 1 && l.u < right && l.u + l.w > u0) floor = Math.max(floor, l.v + p.size * 1.05);
     const height = b.size + (top - Math.min(bot, floor));
-    const fit = fitText(tr, right - u0, b.size + (top - bot), b.size, m, Math.max(MIN_FONT_PT, b.size * 0.8)) ?? fitText(tr, right - u0, height, b.size, m);
+    // Shrink first so a one-line label stays on one line inside its own width.
+    let fit = fitText(tr, right - u0, b.size + (top - bot), b.size, m, MIN_FONT_PT) ?? fitText(tr, right - u0, height, b.size, m);
+    // A one-line source stays one line when the replacement is only a little wider than the box.
+    if (fit && b.lines.length === 1 && fit.lines.length > 1) {
+      let s = b.size;
+      while (s > MIN_FONT_PT && m(tr, s) > right - u0) s = Math.max(MIN_FONT_PT, s - 0.25);
+      if (m(tr, s) <= right - u0 + b.size * 0.8) fit = { size: s, lines: [tr] };
+    }
     if (!fit) { overflow.push({ page: b.page, original: b.text, translated: tr }); continue; } // the original text stays visible
     pending.push({ b, tr, fit, font, isR, u0, u1, top });
   }
@@ -447,45 +478,16 @@ export async function translatePdfLayout(input: Uint8Array, o: { translate: Tran
     keepByPage.set(b.page, [...(keepByPage.get(b.page) ?? []), ...boxes]);
   }
   for (const [pageNo, boxes] of stripByPage) {
-    try { stripTextInBoxes(doc, pageNo - 1, boxes, keepByPage.get(pageNo) ?? []); } catch { /* keep going: cover rectangles still hide leftovers */ }
+    stripTextInBoxes(doc, pageNo - 1, boxes, keepByPage.get(pageNo) ?? []);
   }
   for (const p of pending) {
     const { b, fit, font, isR, u0, u1, top } = p;
     const page = doc.getPage(b.page - 1);
     const th = (b.angle * Math.PI) / 180, c = Math.cos(th), s = Math.sin(th);
     const at = (u: number, v: number): [number, number] => [u * c - v * s, u * s + v * c];
-    const pad = 0.6;
-    const first = b.lines[0];
-    const sampleBlockBg = async (): Promise<[number, number, number]> => {
-      if (!o.sampleBg) return [1, 1, 1];
-      const y0 = first.v + b.size * 0.12, y1 = first.v + b.size * 0.62;
-      const spots: [number, number][][] = [
-        [at(first.u - 1.1, y0), at(first.u - 0.3, y1)],
-        [at(first.u - 2.4, y0), at(first.u - 1.6, y1)],
-        [at(first.u + first.w + 0.3, y0), at(first.u + first.w + 1.1, y1)],
-      ];
-      const got = (await Promise.all(spots.map(s => o.sampleBg!(b.page, s).catch(() => null)))).filter((c): c is [number, number, number] => !!c);
-      if (!got.length) return [1, 1, 1];
-      const d = (a: [number, number, number], c2: [number, number, number]) =>
-        Math.abs(a[0] - c2[0]) + Math.abs(a[1] - c2[1]) + Math.abs(a[2] - c2[2]);
-      for (let i = 0; i < got.length; i++) {
-        for (let j = i + 1; j < got.length; j++) {
-          if (d(got[i], got[j]) < 0.25) return [(got[i][0] + got[j][0]) / 2, (got[i][1] + got[j][1]) / 2, (got[i][2] + got[j][2]) / 2];
-        }
-      }
-      return got[0];
-    };
-    const bg = await sampleBlockBg();
-    for (const l of b.lines) {
-      const left = l.u - pad, right = l.u + l.w + pad;
-      const runs = await coverRuns(o.sampleBg, b.page, left, right, l.v, b.size, at, bg);
-      for (const run of runs) {
-        const [x, y] = at(run.u, l.v - b.size * 0.18);
-        page.drawRectangle({ x, y, width: run.w, height: b.size * 0.92, rotate: degrees(b.angle), color: rgb(run.color[0], run.color[1], run.color[2]) });
-      }
-    }
-    const dark = bg[0] * 0.3 + bg[1] * 0.59 + bg[2] * 0.11 < 0.5;
-    const color = dark ? rgb(1, 1, 1) : rgb(0.07, 0.07, 0.09);
+    // Source glyphs are gone from the stream. Draw the translation in the source fill colour, with no cover rectangle.
+    const ink = b.color ?? INK;
+    const color = rgb(ink[0], ink[1], ink[2]);
     fit.lines.forEach((ln, i) => {
       const v = top - i * fit.size * LEAD;
       const [x, y] = at(isR ? Math.max(u0, u1 - rtlWidth(rtl!, ln, fit.size)) : u0, v);
