@@ -9,9 +9,8 @@ class Req<T = unknown> {
 }
 
 function clone<T>(v: T): T {
-  if (v instanceof Uint8Array) return v.slice() as T;
-  if (v && typeof v === 'object') return JSON.parse(JSON.stringify(v, (_k, x) => x instanceof Uint8Array ? { __u8: Array.from(x) } : x), (_k, x) => x && x.__u8 ? new Uint8Array(x.__u8) : x);
-  return v;
+  if (v == null || typeof v !== 'object') return v;
+  return structuredClone(v);
 }
 
 function inRange(key: string, range?: IDBKeyRange) {

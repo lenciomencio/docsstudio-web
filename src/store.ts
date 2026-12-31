@@ -90,11 +90,38 @@ export interface Tomb { id: string; fileId: string; exportId?: string; version?:
 /** Snapshot of one document used to detect edits that landed after sync planning. */
 export interface DocSnap { meta?: Meta; data?: unknown; cloud?: CloudRec }
 
-const sameStored = (a: unknown, b: unknown) => {
+const isBinary = (v: unknown): v is ArrayBuffer | ArrayBufferView =>
+  v instanceof ArrayBuffer || ArrayBuffer.isView(v);
+
+const binaryBytes = (v: ArrayBuffer | ArrayBufferView): Uint8Array =>
+  v instanceof ArrayBuffer ? new Uint8Array(v) : new Uint8Array(v.buffer, v.byteOffset, v.byteLength);
+
+/** Structural compare that never stringifies document state or binary payloads. */
+export function sameStored(a: unknown, b: unknown): boolean {
   if (a === b) return true;
-  if (a === undefined || b === undefined) return false;
-  try { return JSON.stringify(a) === JSON.stringify(b); } catch { return false; }
-};
+  if (a == null || b == null) return a === b;
+  if (typeof a !== typeof b) return false;
+  if (typeof a !== 'object') return a === b;
+  if (isBinary(a) || isBinary(b)) {
+    if (!isBinary(a) || !isBinary(b)) return false;
+    const aa = binaryBytes(a), bb = binaryBytes(b);
+    if (aa.byteLength !== bb.byteLength) return false;
+    for (let i = 0; i < aa.byteLength; i++) if (aa[i] !== bb[i]) return false;
+    return true;
+  }
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) if (!sameStored(a[i], b[i])) return false;
+    return true;
+  }
+  const ak = Object.keys(a as object), bk = Object.keys(b as object);
+  if (ak.length !== bk.length) return false;
+  for (const k of ak) {
+    if (!Object.prototype.hasOwnProperty.call(b, k)) return false;
+    if (!sameStored((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k])) return false;
+  }
+  return true;
+}
 
 /** Reads metadata, content and the Drive sync record in one transaction. */
 export async function readDocSnap(id: string): Promise<DocSnap> {
@@ -136,8 +163,9 @@ export async function putDocIfUnchanged(
       const cur = metaR.result as Meta | undefined;
       const curData = dataR.result;
       const updatedOk = expected.updated === undefined || cur?.updated === expected.updated;
+      if (!updatedOk) return;
       const dataOk = !expected.checkData || sameStored(curData, expected.data);
-      if (!updatedOk || !dataOk) return;
+      if (!dataOk) return;
       if (data !== undefined) dataStore.put(data, id);
       metaStore.put(meta);
       kvStore.put(cloud, 'cloud:' + id);

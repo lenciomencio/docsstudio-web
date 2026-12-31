@@ -61,7 +61,7 @@ export function toWorkbook(sheets: SheetModel[]): XLSX.WorkBook {
       if (raw === '') continue;
       const kept = s.orig?.[k];
       if (kept && kept.raw === raw) {
-        ws[k] = origToCell(kept, raw);
+        ws[k] = kept.f ? formulaCell(kept, engine.get(s.name, k)) : origToCell(kept, raw);
         continue;
       }
       if (raw.startsWith('=') && raw.length > 1) {
@@ -86,14 +86,18 @@ export function toWorkbook(sheets: SheetModel[]): XLSX.WorkBook {
   return wb;
 }
 
+/** Preserved formula: keep the original formula and number format, write the freshly computed value, drop stale w. */
+function formulaCell(kept: OrigCell, v: ReturnType<Engine['get']>): XLSX.CellObject {
+  const cell: XLSX.CellObject = { t: 'n', f: kept.f };
+  if (kept.z) cell.z = kept.z;
+  if (isError(v)) { cell.t = 'e'; cell.w = v.error; }
+  else if (typeof v === 'number') { cell.t = 'n'; cell.v = v; }
+  else if (typeof v === 'boolean') { cell.t = 'b'; cell.v = v; }
+  else { cell.t = 's'; cell.v = v ?? ''; }
+  return cell;
+}
+
 function origToCell(kept: OrigCell, raw: string): XLSX.CellObject {
-  if (kept.f) {
-    const cell: XLSX.CellObject = { t: (kept.t === 'f' ? 'n' : kept.t) as XLSX.ExcelDataType, f: kept.f };
-    if (kept.v !== undefined) cell.v = kept.v as any;
-    if (kept.z) cell.z = kept.z;
-    if (kept.w) cell.w = kept.w;
-    return cell;
-  }
   if (kept.t === 'n' && typeof kept.v === 'number') {
     const cell: XLSX.CellObject = { t: 'n', v: kept.v };
     if (kept.z) cell.z = kept.z;

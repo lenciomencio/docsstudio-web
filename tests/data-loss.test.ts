@@ -104,6 +104,32 @@ describe('pending download vs unsynced local edit', () => {
     expect(await store.getData(copy!.id)).toEqual({ html: '<p>sa Drive-a</p>' });
     vi.unstubAllGlobals();
   });
+  it('putDocIfUnchanged compares a large PDF buffer without JSON.stringify', async () => {
+    const id = 'pdfbig';
+    const bytes = new Uint8Array(12 * 1024 * 1024);
+    bytes[0] = 37; bytes[1] = 80; bytes[bytes.length - 1] = 9;
+    const state = { srcs: [bytes], pages: [{ src: 0, index: 0 }], annots: {} };
+    await store.putDoc({ id, name: 'TNC', type: 'pdf', updated: 10 }, state);
+    const spy = vi.spyOn(JSON, 'stringify');
+    const t0 = Date.now();
+    const applied = await store.putDocIfUnchanged(
+      id,
+      { updated: 10, data: state, checkData: true },
+      { id, name: 'TNC', type: 'pdf', updated: 20 },
+      { srcs: [new Uint8Array([1])], pages: [], annots: {} },
+      { fileId: 'f', version: '2', base: 20, folder: 'F' },
+    );
+    const ms = Date.now() - t0;
+    const dumped = spy.mock.calls.some(args => {
+      const v = args[0] as any;
+      return v === state || v === bytes || (v && typeof v === 'object' && (v.srcs || v instanceof Uint8Array || (v.byteLength && v.byteLength >= 12 * 1024 * 1024)));
+    });
+    spy.mockRestore();
+    expect(applied).toBe(true);
+    expect(ms).toBeLessThan(1500);
+    expect(dumped).toBe(false);
+    expect(((await store.getData(id)) as any).srcs[0].byteLength).toBe(1);
+  });
   it('putDocIfUnchanged refuses to overwrite a document that changed after the snapshot', async () => {
     const id = 'race1';
     await store.putDoc(meta(id, 10), { html: '<p>a</p>' });
@@ -160,6 +186,20 @@ describe('Excel round trip keeps original cell types', () => {
     expect(again[0].cells.B1).toBe('1234567890123456789');
     expect(again[0].cells.D1).toBe('=nije formula');
     expect(again[0].cells.E1).toBe('=1+2');
+  });
+  it('recomputes a preserved formula after a referenced cell is edited', () => {
+    const src = book({
+      A1: { t: 'n', v: 10 },
+      B1: { t: 'n', f: 'A1*2', v: 20, z: '0.00', w: '20.00' },
+    });
+    const imported = fromXlsx(src);
+    expect(imported[0].cells.B1).toBe('=A1*2');
+    imported[0].cells.A1 = '50';
+    const wb = XLSX.read(toXlsxBytes(imported), { type: 'array', cellFormula: true, cellNF: true, cellText: true });
+    expect(wb.Sheets.List1.B1.f).toBe('A1*2');
+    expect(wb.Sheets.List1.B1.v).toBe(100);
+    expect(String(wb.Sheets.List1.B1.z || '')).toMatch(/0\.00/);
+    expect(wb.Sheets.List1.B1.w).not.toBe('20.00');
   });
   it('still treats a user-edited formula as a formula', () => {
     const sheets: SheetModel[] = [{ name: 'List1', cells: { A1: '2', A2: '=A1*3' } }];
