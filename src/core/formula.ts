@@ -1,7 +1,9 @@
 // DocsStudio formula engine: arithmetic, comparisons, cell refs, ranges, cross-sheet refs, common functions.
 export type ErrorValue = { error: string };
 export type CellValue = number | string | boolean | null | ErrorValue;
-export interface SheetInput { name: string; cells: Record<string, string> }
+/** Original Excel type of an imported cell that the user has not edited. */
+export interface OrigCell { raw: string; t: string; v?: string | number | boolean; z?: string; w?: string; f?: string }
+export interface SheetInput { name: string; cells: Record<string, string>; orig?: Record<string, OrigCell> }
 
 export const isError = (v: unknown): v is ErrorValue => typeof v === 'object' && v !== null && 'error' in (v as object);
 const err = (e: string): ErrorValue => ({ error: e });
@@ -28,6 +30,9 @@ export const addr = (c: number, r: number) => indexToCol(c) + (r + 1);
 export function parseLiteral(raw: string): CellValue {
   const t = raw.trim();
   if (t === '') return null;
+  // leading zeros and integers beyond IEEE precision stay text (IDs, postal codes)
+  if (/^0\d+$/.test(t)) return raw;
+  if (/^\d{16,}$/.test(t)) return raw;
   if (/^[-+]?\d+([.,]\d+)?([eE][-+]?\d+)?$/.test(t)) return parseFloat(t.replace(',', '.'));
   if (/^[-+]?\d*[.,]\d+$/.test(t)) return parseFloat(t.replace(',', '.'));
   if (/^[-+]?\d+([.,]\d+)?%$/.test(t)) return parseFloat(t.slice(0, -1).replace(',', '.')) / 100;
@@ -161,10 +166,15 @@ export function formatNumber(n: number): string {
 
 export class Engine {
   private sheets = new Map<string, Record<string, string>>();
+  private orig = new Map<string, Record<string, OrigCell>>();
   private cache = new Map<string, CellValue>();
   private visiting = new Set<string>();
   constructor(sheets: SheetInput[]) { this.setSheets(sheets); }
-  setSheets(sheets: SheetInput[]) { this.sheets.clear(); for (const s of sheets) this.sheets.set(s.name, s.cells); this.cache.clear(); }
+  setSheets(sheets: SheetInput[]) {
+    this.sheets.clear(); this.orig.clear();
+    for (const s of sheets) { this.sheets.set(s.name, s.cells); if (s.orig) this.orig.set(s.name, s.orig); }
+    this.cache.clear();
+  }
   invalidate() { this.cache.clear(); }
   private findSheet(name: string): string | undefined {
     if (this.sheets.has(name)) return name;
@@ -179,8 +189,12 @@ export class Engine {
     if (this.cache.has(key)) return this.cache.get(key)!;
     if (this.visiting.has(key)) return err('#CIRC!');
     const raw = this.sheets.get(sheet)?.[addr(p.c, p.r)] ?? '';
+    const kept = this.orig.get(sheet)?.[addr(p.c, p.r)];
     let v: CellValue;
-    if (raw.startsWith('=') && raw.length > 1) {
+    if (kept && kept.raw === raw && !kept.f) {
+      // imported text/date/id that the user has not edited: do not reinterpret "=..." as a formula
+      v = kept.t === 's' || kept.t === 'str' || kept.t === 'd' || raw.startsWith('=') ? raw : parseLiteral(raw);
+    } else if (raw.startsWith('=') && raw.length > 1) {
       this.visiting.add(key);
       try { v = this.evalFormula(sheet, raw.slice(1)); }
       finally { this.visiting.delete(key); }

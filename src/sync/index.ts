@@ -1,7 +1,7 @@
 // Google Drive sync engine: documents saved on one device appear on the others (Android app, iPhone, laptop).
 // The "queue" is the library itself: every document changed since its last sync is sent on the next run, so
 // changes made offline (or with the app closed) go out as soon as the device is online again.
-import { listRecent, getMeta, getData, putDoc, removeLocal, kvGet, kvSet, cloudAll, cloudGet, cloudSet, newId, Meta, Tomb, CloudRec } from '../store';
+import { listRecent, getMeta, getData, putDoc, removeLocal, kvGet, kvSet, cloudAll, cloudGet, cloudSet, newId, Meta, Tomb, CloudRec, readDocSnap, putDocIfUnchanged } from '../store';
 import { t } from '../i18n';
 import { syncConfigured } from './config';
 import { Drive, AuthNeeded, HttpError } from './drive';
@@ -191,17 +191,36 @@ async function syncPass(): Promise<boolean> {
       console.warn('Drive copy not written', e);
     }
   };
-  const download = async (id: string, fileId: string) => {
-    const [fm, text] = await Promise.all([drive.getMeta(fileId), drive.download(fileId)]);
-    const d = decodeDoc(text);
-    await putDoc({ id, name: d.name, type: d.type, updated: d.updated }, d.state);
-    await cloudSet(id, { fileId, version: String(fm.version), base: d.updated, folder, hash: contentHash(d.name + '\n' + encodeState(d.state)) });
-    return d;
-  };
+  const syncedRec = (fileId: string, version: string, updated: number, name: string, state: unknown, prev?: CloudRec): CloudRec => ({
+    fileId, version, base: updated, folder, hash: contentHash(name + '\n' + encodeState(state)),
+    exportId: prev?.exportId, exportHash: prev?.exportHash, exportName: prev?.exportName,
+  });
   const copyAsNew = async (name: string, type: Meta['type'], updated: number, state: unknown) => {
     const meta: Meta = { id: newId(), name: conflictName(t('conflictCopy'), name, new Date()), type, updated };
     await putDoc(meta, state);
     await upload(meta.id);
+  };
+  const download = async (id: string, fileId: string) => {
+    const before = await readDocSnap(id);
+    const [fm, text] = await Promise.all([drive.getMeta(fileId), drive.download(fileId)]);
+    const d = decodeDoc(text);
+    const rec = syncedRec(fileId, String(fm.version), d.updated, d.name, d.state, before.cloud);
+    const applied = await putDocIfUnchanged(
+      id,
+      { updated: before.meta?.updated, data: before.data, checkData: true },
+      { id, name: d.name, type: d.type, updated: d.updated },
+      d.state,
+      rec,
+    );
+    if (!applied) {
+      // a local edit landed while the download was in flight: keep it and preserve Drive's version
+      const local = await readDocSnap(id);
+      if (local.meta && local.data !== undefined) await copyAsNew(d.name, d.type, d.updated, d.state);
+      const prev = local.cloud ?? before.cloud;
+      if (prev) await cloudSet(id, { ...prev, fileId, version: String(fm.version), pending: false, pendingVersion: undefined });
+      if (local.meta) await upload(id, fileId);
+    }
+    return d;
   };
   const stubRec = (r: RemoteDoc, prev?: CloudRec): CloudRec => ({ fileId: r.fileId, version: prev?.version ?? '', base: r.updated, folder, pending: true, pendingVersion: r.version });
 
@@ -211,16 +230,48 @@ async function syncPass(): Promise<boolean> {
         try { await drive.trash(a.fileId); } catch (e: any) { if (e?.status !== 404) throw e; }
         for (const x of exportByDoc.get(a.id) || []) { try { await drive.trash(x.id); } catch { /* already gone */ } }
         break;
+      case 'revive': {
+        const d = decodeDoc(await drive.download(a.remote.fileId));
+        const fm = await drive.getMeta(a.remote.fileId);
+        await putDoc({ id: a.remote.id, name: d.name, type: d.type, updated: d.updated }, d.state);
+        await cloudSet(a.remote.id, syncedRec(a.remote.fileId, String(fm.version), d.updated, d.name, d.state));
+        changed = true;
+        break;
+      }
       case 'stub':
         await putDoc({ id: a.remote.id, name: a.remote.name, type: a.remote.type, updated: a.remote.updated });
         await cloudSet(a.remote.id, stubRec(a.remote));
         changed = true;
         break;
       case 'pull': {
-        const m = await getMeta(a.id);
-        if (!m) break;
-        await putDoc({ ...m, name: a.remote.name, updated: a.remote.updated });
-        await cloudSet(a.id, stubRec(a.remote, clouds[a.id]));
+        const planned = local.find(l => l.meta.id === a.id);
+        const snap = await readDocSnap(a.id);
+        if (!snap.meta) break;
+        const edited = !!(planned && (snap.meta.updated !== planned.meta.updated || isDirty({ meta: snap.meta, cloud: snap.cloud ?? planned.cloud })));
+        if (edited) {
+          const d = decodeDoc(await drive.download(a.remote.fileId));
+          await copyAsNew(d.name, d.type, d.updated, d.state);
+          const prev = snap.cloud ?? clouds[a.id];
+          if (prev) await cloudSet(a.id, { ...prev, pending: false, pendingVersion: undefined, version: a.remote.version });
+          await upload(a.id, a.remote.fileId);
+        } else {
+          const stub = stubRec(a.remote, snap.cloud ?? clouds[a.id]);
+          const applied = await putDocIfUnchanged(
+            a.id,
+            { updated: planned?.meta.updated, data: snap.data, checkData: true },
+            { ...snap.meta, name: a.remote.name, updated: a.remote.updated },
+            undefined,
+            stub,
+          );
+          if (!applied) {
+            const d = decodeDoc(await drive.download(a.remote.fileId));
+            await copyAsNew(d.name, d.type, d.updated, d.state);
+            const now = await readDocSnap(a.id);
+            const prev = now.cloud ?? snap.cloud ?? clouds[a.id];
+            if (prev) await cloudSet(a.id, { ...prev, pending: false, pendingVersion: undefined, version: a.remote.version });
+            await upload(a.id, a.remote.fileId);
+          }
+        }
         changed = true;
         break;
       }
@@ -274,11 +325,30 @@ export async function ensureLocal(id: string): Promise<'ok' | 'old' | 'missing'>
   if (!c?.pending) return 'ok';
   if (enabled && navigator.onLine) {
     try {
+      const before = await readDocSnap(id);
+      const edited = !!(before.meta && before.data !== undefined && before.meta.updated > c.base);
       const drive = new Drive(token);
       const [fm, text] = await Promise.all([drive.getMeta(c.fileId), drive.download(c.fileId)]);
       const d = decodeDoc(text);
-      await putDoc({ id, name: d.name, type: d.type, updated: d.updated }, d.state);
-      await cloudSet(id, { fileId: c.fileId, version: String(fm.version), base: d.updated, folder: c.folder, hash: contentHash(d.name + '\n' + encodeState(d.state)) });
+      if (edited) {
+        const meta: Meta = { id: newId(), name: conflictName(t('conflictCopy'), d.name, new Date()), type: d.type, updated: d.updated };
+        await putDoc(meta, d.state);
+        await cloudSet(id, { ...c, version: String(fm.version), pending: false, pendingVersion: undefined });
+        return 'ok';
+      }
+      const rec: CloudRec = { fileId: c.fileId, version: String(fm.version), base: d.updated, folder: c.folder, hash: contentHash(d.name + '\n' + encodeState(d.state)), exportId: c.exportId, exportHash: c.exportHash, exportName: c.exportName };
+      const applied = await putDocIfUnchanged(
+        id,
+        { updated: before.meta?.updated, data: before.data, checkData: true },
+        { id, name: d.name, type: d.type, updated: d.updated },
+        d.state,
+        rec,
+      );
+      if (!applied) {
+        const meta: Meta = { id: newId(), name: conflictName(t('conflictCopy'), d.name, new Date()), type: d.type, updated: d.updated };
+        await putDoc(meta, d.state);
+        await cloudSet(id, { ...c, version: String(fm.version), pending: false, pendingVersion: undefined });
+      }
       return 'ok';
     } catch (e) { if (e instanceof AuthNeeded) setStatus('auth'); console.error(e); }
   }

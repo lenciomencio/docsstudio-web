@@ -39,13 +39,12 @@ export const getMeta = (id: string) => tx<Meta | undefined>('meta', 'readonly', 
 export const getData = <T = any>(id: string) => tx<T | undefined>('data', 'readonly', s => s.get(id));
 export async function saveDoc(meta: Meta, data: unknown): Promise<void> {
   meta.updated = Date.now();
-  await tx('data', 'readwrite', s => s.put(data, meta.id));
-  await tx('meta', 'readwrite', s => s.put(meta));
+  await putDocsAtomic([{ meta, data }]);
 }
 /** Writes a document without touching its timestamp (used by Google Drive sync). data undefined = metadata only. */
 export async function putDoc(meta: Meta, data?: unknown): Promise<void> {
-  if (data !== undefined) await tx('data', 'readwrite', s => s.put(data, meta.id));
-  await tx('meta', 'readwrite', s => s.put(meta));
+  if (data !== undefined) await putDocsAtomic([{ meta, data }]);
+  else await tx('meta', 'readwrite', s => s.put(meta));
 }
 /** Writes several documents in ONE transaction: either all of them are stored or none. */
 export async function putDocsAtomic(recs: { meta: Meta; data: unknown }[]): Promise<void> {
@@ -70,7 +69,7 @@ export async function deleteDoc(id: string) {
   const c = await cloudGet(id);
   if (c) {
     const tombs = (await kvGet<Tomb[]>('cloudTombs')) ?? [];
-    tombs.push({ id, fileId: c.fileId, exportId: c.exportId });
+    tombs.push({ id, fileId: c.fileId, exportId: c.exportId, version: c.pendingVersion || c.version });
     await kvSet('cloudTombs', tombs);
   }
   await removeLocal(id);
@@ -86,7 +85,71 @@ export const kvSet = (k: string, v: unknown) => tx('kv', 'readwrite', s => s.put
 
 /** Google Drive sync record of one document. base = local "updated" at the last sync; pending = the local data is missing or older than Drive. */
 export interface CloudRec { fileId: string; version: string; base: number; folder: string; pending?: boolean; pendingVersion?: string; hash?: string; exportId?: string; exportHash?: string; exportName?: string }
-export interface Tomb { id: string; fileId: string; exportId?: string }
+export interface Tomb { id: string; fileId: string; exportId?: string; version?: string }
+
+/** Snapshot of one document used to detect edits that landed after sync planning. */
+export interface DocSnap { meta?: Meta; data?: unknown; cloud?: CloudRec }
+
+const sameStored = (a: unknown, b: unknown) => {
+  if (a === b) return true;
+  if (a === undefined || b === undefined) return false;
+  try { return JSON.stringify(a) === JSON.stringify(b); } catch { return false; }
+};
+
+/** Reads metadata, content and the Drive sync record in one transaction. */
+export async function readDocSnap(id: string): Promise<DocSnap> {
+  const d = await db();
+  return new Promise((resolve, reject) => {
+    const t = d.transaction(['meta', 'data', 'kv'], 'readonly');
+    const metaR = t.objectStore('meta').get(id);
+    const dataR = t.objectStore('data').get(id);
+    const cloudR = t.objectStore('kv').get('cloud:' + id);
+    t.oncomplete = () => resolve({ meta: metaR.result, data: dataR.result, cloud: cloudR.result });
+    t.onerror = () => reject(t.error);
+    t.onabort = () => reject(t.error);
+  });
+}
+
+/**
+ * Writes metadata, optional content and the Drive record only if the local document still matches
+ * the snapshot taken before the download. Returns false when a local edit arrived in the meantime.
+ */
+export async function putDocIfUnchanged(
+  id: string,
+  expected: { updated?: number; data?: unknown; checkData?: boolean },
+  meta: Meta,
+  data: unknown | undefined,
+  cloud: CloudRec,
+): Promise<boolean> {
+  const d = await db();
+  return new Promise((resolve, reject) => {
+    const t = d.transaction(['meta', 'data', 'kv'], 'readwrite');
+    const metaStore = t.objectStore('meta');
+    const dataStore = t.objectStore('data');
+    const kvStore = t.objectStore('kv');
+    const metaR = metaStore.get(id);
+    const dataR = dataStore.get(id);
+    let applied = false;
+    let pending = 2;
+    const decide = () => {
+      if (--pending) return;
+      const cur = metaR.result as Meta | undefined;
+      const curData = dataR.result;
+      const updatedOk = expected.updated === undefined || cur?.updated === expected.updated;
+      const dataOk = !expected.checkData || sameStored(curData, expected.data);
+      if (!updatedOk || !dataOk) return;
+      if (data !== undefined) dataStore.put(data, id);
+      metaStore.put(meta);
+      kvStore.put(cloud, 'cloud:' + id);
+      applied = true;
+    };
+    metaR.onsuccess = decide;
+    dataR.onsuccess = decide;
+    t.oncomplete = () => resolve(applied);
+    t.onerror = () => reject(t.error);
+    t.onabort = () => reject(t.error ?? new Error('aborted'));
+  });
+}
 export const cloudGet = (id: string) => kvGet<CloudRec>('cloud:' + id);
 export const cloudSet = (id: string, c: CloudRec) => kvSet('cloud:' + id, c);
 export async function cloudAll(): Promise<Record<string, CloudRec>> {

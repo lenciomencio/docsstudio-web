@@ -8,6 +8,8 @@ export interface RemoteDoc { fileId: string; version: string; id: string; type: 
 
 export type Action =
   | { kind: 'trash'; id: string; fileId: string }
+  /** deleted here, but Drive changed afterwards: keep the Drive file and restore it locally */
+  | { kind: 'revive'; id: string; remote: RemoteDoc }
   /** remote document not on this device yet: show it in recents, download when opened */
   | { kind: 'stub'; remote: RemoteDoc }
   /** send local changes; fileId undefined = new file */
@@ -42,7 +44,9 @@ export function plan(local: LocalDoc[], files: DriveFile[], tombs: Tomb[], folde
   const tombIds = new Set(tombs.map(t => t.id));
   for (const t of tombs) {
     const r = remote.get(t.id);
-    if (r) actions.push({ kind: 'trash', id: t.id, fileId: r.fileId });
+    if (!r) continue;
+    if (t.version && r.version !== t.version) actions.push({ kind: 'revive', id: t.id, remote: r });
+    else actions.push({ kind: 'trash', id: t.id, fileId: r.fileId });
   }
   const byId = new Map(local.map(l => [l.meta.id, l]));
   for (const r of remote.values()) {
